@@ -2,6 +2,7 @@
 
 > **Güncelleme Geçmişi:**
 > - `2026-12-07`: İlk `AI_HANDOFF.md` dosyası oluşturuldu (commit `86bcd7d` sonrası).
+> - `2026-12-07`: `v0.15.0` çıkışı, dışarı tıklayınca kapatma, açılışta sürüm gizleme (`be3d4c8`) ve `20.000` cüzdan/depo sınırı (`f5e71eb`) eklendi.
 
 ---
 
@@ -109,6 +110,11 @@ gta6-vice-trainer/
   - **Nakit (`cash`):** `0x96F2DE61` (`local_cash_rva = 0x00B7C9E0`).
   - **Banka (`bank`):** `0x545AA73A` (yedek `0x3CC9BCDC`, `local_bank_rva = 0x00B7C910`). Oyuncunun harcanabilir banka/hesap bakiyesi budur.
   - **Ev İçi Depo / Stash (`stash`):** `0xA1768710` (`local_stash_rva = 0x00B7C990`). Menüde **Bankaya para ekle** satırının altında **Depoya para ekle** (`action.stash`) olarak ayrı sunulur.
+- **Cüzdan (`cash`) ve Ev İçi Depo (`stash`) 20.000 Üst Sınırı (`2026-12-07`):**
+  - Hem `Cüzdana para ekle` (`cash`) hem `Depoya para ekle` (`stash`) en fazla `20.000` bakiyeye çıkabilir; menüdeki seçilebilir miktar kalan boşluğa (`20.000 - mevcut bakiye`) göre dinamik olarak daraltılır ve `wallet.cpp` içindeki `max_wallet_cash = 20000LL` sınırı bellek yazımını da korur. **Banka (`bank`)** bu sınıra tabi değildir.
+- **Menü Davranış Varsayılanları (`2026-12-07`):**
+  - `Dışarı tıklayınca kapat` (`close_on_outside`) varsayılan **Açık**.
+  - `Sol altta sürüm bilgisi` (`version_display`) varsayılan **Sadece açılışta** (oyundan `weapon_count() > 0` gelene kadar gösterilir, sonra silinir).
 - **CMake Üreteci (`2026-12-07`):** Bu makinede Visual Studio 2026 kurulu olduğu için `scripts/build.ps1` çağrısında `-Generator "Visual Studio 18 2026"` kullanılmalıdır (varsayılan `"Visual Studio 17 2022"` değildir).
 
 ### 3.2 Reddedilen veya Yapılmaması Gereken Şeyler
@@ -122,9 +128,9 @@ gta6-vice-trainer/
 - Yeni bir aksiyon eklendiğinde `home_binding_ids[]` ve ilgili `menu_test` beklentileri uyumlu tutulmalıdır.
 
 ### 3.4 Sürümleme ve Paketleme Kuralları
-- Sürüm `VERSION.txt` üzerinden takip edilir (şu an `0.14.7`).
+- Sürüm `VERSION.txt` üzerinden takip edilir (şu an `0.15.0`).
 - `scripts/next-version.py` `patch >= 9` olduğunda bir sonraki sürümü `minor + 1, 0` olarak üretir (`0.14.9` → `0.15.0`).
-- Yayın paketleri `scripts/package.py` ve `scripts/sign.ps1` akışıyla üretilir; her kod değişikliğinde otomatik sürüm yükseltilmez, yalnızca release istendiğinde yükseltilir.
+- `.github/workflows/release.yml` normal `push`/`pull_request` üzerinde yalnızca derleme + test (`build` işi) çalıştırır; release yalnızca `workflow_dispatch` ile tetiklenir ve özel `-source.zip` üretmez (yalnızca `-win-x64.zip`, `manifest.json`, `manifest.sig`).
 
 ### 3.5 Kullanıcı Tercihleri ve İletişim Kuralları
 - **Dil:** Kullanıcı ile iletişim Türkçe, kısa ve net; kod ve commit mesajları İngilizce, yapay zeka klişelerinden arındırılmış düz teknik dilde olmalıdır.
@@ -145,9 +151,15 @@ gta6-vice-trainer/
 - **`2026-12-07` — Sürüm artışı ve release sadeleştirmesi (commit `5dc18fc`, `f933a12`)**
   - **Ne yapıldı:** `scripts/next-version.py` `patch >= 9` durumunda `minor + 1, 0` (`0.14.9` → `0.15.0`) üretecek şekilde güncellendi. `.github/workflows/release.yml` içinden özel `-source.zip` üretimi ve release'e eklenmesi kaldırıldı.
   - **Etkilenen dosyalar:** `scripts/next-version.py`, `.github/workflows/release.yml`.
+- **`2026-12-07` — Dışarı tıklayınca kapatma ve açılışta sürüm gizleme (commit `be3d4c8`)**
+  - **Ne yapıldı:** Panel sınırları (`panel_bounds`) dışına tıklandığında menüyü kapatan `Dışarı tıklayınca kapat` ayarı (varsayılan Açık) ve `game::api()->weapon_count() > 0` durumuna bağlı `Sol altta sürüm bilgisi` (`Sadece açılışta` / `Her zaman` / `Kapalı`, varsayılan `Sadece açılışta`) ayarı eklendi.
+  - **Etkilenen dosyalar:** `sdk-input/src/menu_preferences.h`, `sdk-input/src/host.h`, `sdk-input/src/host.cpp`, `sdk-input/src/menu.cpp`, `sdk-input/src/trainer_english.inc`, `vitals-check/panel_test.cpp`.
+- **`2026-12-07` — Cüzdan ve depo için 20.000 dinamik sınır (commit `f5e71eb`)**
+  - **Ne yapıldı:** `cash` ve `stash` için `20.000` tavanı ve kalan boşluğa (`20.000 - bakiye`) göre uyumlu miktar seçimi eklendi; `wallet.cpp` içindeki `add_currency_balance` da `20.000` tavanını uygular.
+  - **Etkilenen dosyalar:** `cheat-source/src/mod.cpp`, `sdk-input/src/game/wallet.cpp`.
 - **Önceki Önemli Adımlar (Özet):**
+  - `cd8cac7`: `v0.15.0` release yayınlandı (banka/depo ayrımı ve `-source.zip` kaldırma dahil; `be3d4c8` ve `f5e71eb` ise `v0.15.0` sonrasında `main`'e eklendi).
   - `ad5bc13`: Fare bağlamaları, pencere saydamlığı, koşu hızı, eşya listesi ve güncelleyici düzeltmeleri.
-  - `2db733d`: `v0.14.7` sürümü (`v0.14.8` / `v0.14.9` etiketleri `ad5bc13` hattından çıktığı için `86bcd7d` sonrasındaki özellikler `v0.15.0` ile yayınlanır).
 
 *Son güncelleme: 2026-12-07*
 
@@ -155,10 +167,10 @@ gta6-vice-trainer/
 
 ## 5. Son Bilinen Durum (Current State Snapshot)
 
-- **Proje Aşaması:** Aktif geliştirme / Beta (`VERSION.txt`: `0.14.9`, bir sonraki release `0.15.0`).
+- **Proje Aşaması:** Aktif geliştirme / Beta (`VERSION.txt`: `0.15.0`; `be3d4c8` ve `f5e71eb` `v0.15.0` sonrası `main`'de bekliyor, bir sonraki release `v0.15.1`).
 - **Git Durumu:**
   - **Aktif Branch:** `main`
-  - **Son Bilinen Commit:** `f933a12` sonrası `AI_HANDOFF.md` güncellemesi.
+  - **Son Bilinen Commit:** `f5e71eb` — `Cap cash and stash additions at 20000 with remaining balance limit`
   - **Bekleyen Değişiklik:** Temiz (`origin/main` ile senkronize).
 - **Son Başarılı Build ve Test Durumu (`2026-12-07`):**
   - `scripts/build.ps1 -Generator "Visual Studio 18 2026"` çıkış kodu `0` ile tamamlandı.
@@ -167,8 +179,8 @@ gta6-vice-trainer/
   - `gta6-mod-sdk.dll`, `menu_focus.exe`, `GTA6ViceTrainer.dll` ve `PlayerVitals.dll` dosyaları `C:\Grand Theft Auto VI\game\Larp\mods` klasörüne kopyalandı ve SHA-256 doğrulamaları eşleşti.
 - **Çalışma Durumu Özeti:**
   - Derleme ve çevrimdışı testler: Çalışıyor.
-  - Nakit ve Ev İçi Depo (`stash`) ekleme: Çalışıyor (loglarda doğrulandı).
-  - Banka (`0x545AA73A` / `0x3CC9BCDC`) ekleme: Yeni derlendi ve kopyalandı; **oyun içinde canlı test bekleniyor**.
+  - Dışarı tıklayınca kapatma ve açılışta sürüm gizleme (`be3d4c8`): Derlendi, birim testleri geçti, oyuna kopyalandı.
+  - `20.000` cüzdan/depo sınırı (`f5e71eb`) ve banka (`0x545AA73A` / `0x3CC9BCDC`): Derlendi, oyuna kopyalandı; **oyun içinde canlı test bekleniyor**.
 
 *Son güncelleme: 2026-12-07*
 
@@ -178,11 +190,11 @@ gta6-vice-trainer/
 
 | Durum | Açıklama | Bloke Eden / Not | Son Tarih | Karmaşıklık |
 |---|---|---|---|---|
-| Beklemede | Yeni derlenen **Bankaya para ekle** (`0x545AA73A`) ve **Depoya para ekle** (`0xA1768710`) seçeneklerinin oyun içi testi | Kullanıcının oyunu açıp denemesi bekleniyor | 2026-12-07 | Düşük |
-| Beklemede | Değişikliklerin uzak repoya push edilmesi / yeni sürüm paketlemesi | Kullanıcı açıkça isteyene kadar bekletiliyor | 2026-12-07 | Düşük |
+| Beklemede | `be3d4c8` ve `f5e71eb` (dışarı tıklama, açılışta sürüm gizleme, `20.000` cüzdan/depo sınırı, banka `0x545AA73A`) oyun içi canlı testi | Kullanıcının oyunu açıp denemesi bekleniyor | 2026-12-07 | Düşük |
+| Beklemede | `v0.15.1` release'inin tetiklenmesi (`be3d4c8` + `f5e71eb` dağıtımı için) | Kullanıcı istediğinde `workflow_dispatch` ile yayınlanacak | 2026-12-07 | Düşük |
 
 - **Sıradaki İlk Somut Adım (Next Action Item):**
-  Kullanıcıdan oyun içi test geri bildirimini al; eğer `Bankaya para ekle` sırasında `gta6-mod-sdk.log` içinde beklenmeyen bir davranış (ör. `0x545AA73A` yerine farklı bir banka/limit davranışı veya `0x060676CB` etkileşimi) görülürse `C:\Grand Theft Auto VI\game\Larp\mods\gta6-mod-sdk\gta6-mod-sdk.log` dosyasını okuyup teşhis et. Sorun yoksa kullanıcı istediğinde commit/push/release adımlarına geç.
+  Kullanıcıdan oyun içi test geri bildirimini al: (1) dışarı tıklayınca menünün kapanıp kapanmadığını, (2) silahlar yüklendikten sonra sol alttaki `Kurulu v...` yazısının silindiğini, (3) cüzdan ve depoda `20.000` sınırının kalan tutara göre uyumlu çalıştığını doğrula. Sorun yoksa kullanıcı istediğinde `v0.15.1` release akışını tetikle.
 - **Kabul Kriteri (Definition of Done):**
   Oyun içinde hem **Bankaya para ekle** hem **Depoya para ekle** bakiyelerinin doğru hedefe yazıldığı, HUD/oyun içinde geçerli kaldığı ve `gta6-mod-sdk.log` içinde hata/uyarı üretmediği doğrulanmış olmalıdır.
 
