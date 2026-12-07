@@ -142,9 +142,12 @@ gta6-vice-trainer/
   - **Motivasyon:** Önceki sürümde (`2ecd42c`) banka ekleme seçeneği yanlışlıkla `0xA1768710` (stash) üzerine yazıyordu; oyuncunun gerçek banka bakiyesi değişmiyordu ve kullanıcı ev içi deponun da ayrı olarak düzenlenebilmesini istedi.
 - **`2026-12-07` — Ev içi depo sınırı araştırması**
   - **Ne yapıldı:** `game_scarlett_master.exe` üzerinde `0xA1768710` referansları (`0x00B7C990` ve `0x02ECAEAA`) incelendi. Native executable'da `stash` için sabit bir üst limit kontrolü olmadığı (`int64` bakiye), mevcut sınırın trainer tarafındaki `max_cash = 2000000000LL` (`wallet.cpp`) ve menü seçimi `money_amount_max = 1000000000` (`mod.cpp`) olduğu doğrulandı.
+- **`2026-12-07` — Sürüm artışı ve release sadeleştirmesi (commit `5dc18fc`, `f933a12`)**
+  - **Ne yapıldı:** `scripts/next-version.py` `patch >= 9` durumunda `minor + 1, 0` (`0.14.9` → `0.15.0`) üretecek şekilde güncellendi. `.github/workflows/release.yml` içinden özel `-source.zip` üretimi ve release'e eklenmesi kaldırıldı.
+  - **Etkilenen dosyalar:** `scripts/next-version.py`, `.github/workflows/release.yml`.
 - **Önceki Önemli Adımlar (Özet):**
   - `ad5bc13`: Fare bağlamaları, pencere saydamlığı, koşu hızı, eşya listesi ve güncelleyici düzeltmeleri.
-  - `2db733d`: `v0.14.7` sürümü.
+  - `2db733d`: `v0.14.7` sürümü (`v0.14.8` / `v0.14.9` etiketleri `ad5bc13` hattından çıktığı için `86bcd7d` sonrasındaki özellikler `v0.15.0` ile yayınlanır).
 
 *Son güncelleme: 2026-12-07*
 
@@ -152,11 +155,11 @@ gta6-vice-trainer/
 
 ## 5. Son Bilinen Durum (Current State Snapshot)
 
-- **Proje Aşaması:** Aktif geliştirme / Beta (`VERSION.txt`: `0.14.7`, yerel geliştirme commit'leri `v0.14.7` üzerine eklenmiş durumda).
+- **Proje Aşaması:** Aktif geliştirme / Beta (`VERSION.txt`: `0.14.9`, bir sonraki release `0.15.0`).
 - **Git Durumu:**
   - **Aktif Branch:** `main`
-  - **Son Commit:** `86bcd7d` — `Fix bank currency hash and add safehouse stash money option`
-  - **Bekleyen Değişiklik:** Çalışma ağacı temiz (`AI_HANDOFF.md` hariç). Uzak repoya push edilmemiş yerel commit'ler mevcut.
+  - **Son Bilinen Commit:** `f933a12` sonrası `AI_HANDOFF.md` güncellemesi.
+  - **Bekleyen Değişiklik:** Temiz (`origin/main` ile senkronize).
 - **Son Başarılı Build ve Test Durumu (`2026-12-07`):**
   - `scripts/build.ps1 -Generator "Visual Studio 18 2026"` çıkış kodu `0` ile tamamlandı.
   - `panel_test.exe`, `menu_test.exe`, `extras_test.exe`, `vehicle_target_test.exe` testlerinin tamamı geçti (`60` aksiyon kısayolu, `543` aksiyon/durum kontrolü, `456` panel seçimi).
