@@ -761,85 +761,73 @@ int inventory_control(int operation,uint32_t type=0) {
     const auto fn=module ? reinterpret_cast<Fn>(GetProcAddress(module,"inventoryControl")) : nullptr;
     return fn ? fn(operation,type) : 0;
 }
-struct Supply { const char* label; const char* catalog; };
-constexpr Supply supplies[]={{"Sigara","Cigarette"},{"Adrenalin","Adrenaline"},{"Ağrı kesici","Painkillers"},{"Bandaj","Bandage"}};
-int supply_index=0, pending_supply=-1;
-bool supply_submitted=false, supply_tried_local=false;
-std::string pending_supply_name;
-bool item_catalog_supported() {
-    return VICTORY_GAME_API_HAS(game,item_info) && game->item_count && game->item_info && game->item_count()>0;
+struct Supply { const char* label; const char* lookup[4]; };
+constexpr Supply supplies[] = {
+    {"Sigara", {"consumable_pocket_cigarettes_001","Cigarettes","Cigarette","Sigara"}},
+    {"Adrenalin", {"consumable_pocket_bullshark_001","Adrenaline","Adrenalin"}},
+    {"Zombix", {"consumable_pocket_pills_001","Zombix","Painkillers","Ağrı kesici"}},
+    {"Bandaj", {"Bandage","Bandaj"}},
+    {"Macizo puro", {"consumable_pocket_cigars_001","Macizo Cigar","Macizo puro"}},
+    {"Driip vape", {"consumable_pocket_vape_001","Driip Vape"}},
+    {"Pure Manifestick", {"consumable_pocket_manifestick_002","Pure Manifestick"}},
+    {"Vitality Manifestick", {"consumable_pocket_manifestick_001","Vitality Manifestick"}},
+};
+constexpr Supply equipment[] = {
+    {"Paraşüt", {"tool_parachute_backpack","Parachute","Paraşüt"}},
+    {"Polis tarayıcı", {"tool_police_scanner","Police Scanner","Polis tarayıcı"}},
+    {"Key Cloner", {"tool_key_cloner","Key Cloner"}},
+};
+template<auto& list> int supply_index=0;
+const Supply* pending_supply=nullptr;
+size_t supply_query=0;
+bool supply_submitted=false;
+template<auto& list>
+void VICTORY_MOD_CALL supply_adjust(void*,int direction,int,int) {
+    constexpr int count=static_cast<int>(std::size(list));
+    auto& index=supply_index<list>;
+    index=(index+direction%count+count)%count;
 }
-void VICTORY_MOD_CALL supply_adjust(void*,int d,int large,int) {
-    if (item_catalog_supported()) {
-        const int count=static_cast<int>(game->item_count());
-        const int step=(std::min)(large ? 10 : 1, count);
-        supply_index=(supply_index%count+count+(d>0 ? step : count-step))%count;
-        return;
-    }
-    const int count=static_cast<int>(std::size(supplies));
-    supply_index=(supply_index+d+count)%count;
-}
+template<auto& list>
 void VICTORY_MOD_CALL supply_value(void*,char* out,size_t n) {
-    if (item_catalog_supported()) {
-        const uint32_t count=game->item_count();
-        const uint32_t index=static_cast<uint32_t>(supply_index)%count;
-        victory_weapon_info info{};
-        if (game->item_info(index,&info)==VICTORY_GAME_OK) {
-            local_format(out,n,"< %s (%u/%u) >",info.name,index+1,count);
-            return;
-        }
-    }
-    local_format(out,n,"< %s >",supplies[static_cast<size_t>(supply_index)%std::size(supplies)].label);
+    local_format(out,n,"< %s >",local_text(list[supply_index<list>].label));
 }
+template<auto& list>
 void VICTORY_MOD_CALL supply_activate(void*) {
-    if (pending_supply>=0) { set_status(VICTORY_MENU_INFO,"Önceki eşya işlemi sürüyor"); return; }
-    if (item_catalog_supported()) {
-        const uint32_t count=game->item_count();
-        const uint32_t index=static_cast<uint32_t>(supply_index)%count;
-        victory_weapon_info info{};
-        if (game->item_info(index,&info)==VICTORY_GAME_OK) {
-            if (!inventory_control(1,info.type)) {
-                set_status(VICTORY_MENU_BAD,"%s: karakter hazır değil",info.name);
-                return;
-            }
-            pending_supply=static_cast<int>(index);
-            pending_supply_name=info.name;
-            supply_submitted=true;
-            set_status(VICTORY_MENU_INFO,"%s envantere ekleniyor...",pending_supply_name.c_str());
-            return;
-        }
-    }
+    if (pending_supply) { set_status(VICTORY_MENU_INFO,"Önceki eşya işlemi sürüyor"); return; }
     if (!VICTORY_GAME_API_HAS(game,find_item) || !game->find_item) {
         set_status(VICTORY_MENU_BAD,"Bu SDK eşya kataloğunu desteklemiyor");return;
     }
-    pending_supply=supply_index%static_cast<int>(std::size(supplies));
-    pending_supply_name=supplies[pending_supply].label;
+    pending_supply=&list[supply_index<list>];
+    supply_query=0;
     supply_submitted=false;
-    supply_tried_local=false;
-    set_status(VICTORY_MENU_INFO,"%s katalogda aranıyor",pending_supply_name.c_str());
+    set_status(VICTORY_MENU_INFO,"%s katalogda aranıyor",local_text(pending_supply->label));
 }
 void update_supply() {
-    if(pending_supply<0)return;
+    if (!pending_supply) return;
+    const char* label=local_text(pending_supply->label);
     if(supply_submitted) {
         const int result=inventory_control(2);
         if (!result)return;
         set_status(result>0 ? VICTORY_MENU_GOOD : VICTORY_MENU_INFO,
-            result>0 ? "%s envantere eklendi (+1)" : "%s: miktar artışı doğrulanamadı",pending_supply_name.c_str());
+            result>0 ? "%s envantere eklendi (+1)" : "%s: miktar artışı doğrulanamadı",label);
     } else {
-        const auto supply=supplies[pending_supply];
+        const auto& lookup=pending_supply->lookup;
         uint32_t type=0;
-        const char* query=supply_tried_local ? supply.label : supply.catalog;
-        const auto result=game->find_item(query,&type);
+        const auto result=game->find_item(lookup[supply_query],&type);
         if(result==VICTORY_GAME_PENDING)return;
-        if(result==VICTORY_GAME_INVALID_ARGUMENT && !supply_tried_local && std::strcmp(supply.label,supply.catalog)!=0) {
-            supply_tried_local=true;
+        if(result==VICTORY_GAME_INVALID_ARGUMENT && supply_query+1<std::size(lookup) && lookup[supply_query+1]) {
+            ++supply_query;
             return;
         }
-        if(result==VICTORY_GAME_OK && inventory_control(1,type)) {supply_submitted=true;return;}
+        if(result==VICTORY_GAME_OK && inventory_control(1,type)) {
+            supply_submitted=true;
+            set_status(VICTORY_MENU_INFO,"%s envantere ekleniyor...",label);
+            return;
+        }
         set_status(VICTORY_MENU_INFO,result==VICTORY_GAME_INVALID_ARGUMENT ?
-            "%s bu adla katalogda bulunamadı" : "%s: karakter veya katalog hazır değil",supply.label);
+            "%s bu adla katalogda bulunamadı" : "%s: karakter veya katalog hazır değil",label);
     }
-    pending_supply=-1;
+    pending_supply=nullptr;
 }
 bool hand_attempted=false;
 void update_weapon_give(float delta) {
@@ -1165,7 +1153,8 @@ constexpr row rows[] = {
         stash_adjust, stash_value, nullptr, nullptr},
     {"Silah ver", "Seçtiğin silahı verir. Shift ile listede onar onar ilerlersin.", weapon_activate,
         weapon_adjust, weapon_value, nullptr, nullptr},
-    {"Eşya ver", "Seçili eşyadan bir adet envantere eklemeyi dener.", supply_activate, supply_adjust, supply_value, nullptr, nullptr},
+    {"Eşya ver", "Seçili eşyadan bir adet envantere eklemeyi dener.", supply_activate<supplies>, supply_adjust<supplies>, supply_value<supplies>, nullptr, nullptr},
+    {"Ekipman ver", "Seçili ekipmanı envantere eklemeyi dener.", supply_activate<equipment>, supply_adjust<equipment>, supply_value<equipment>, nullptr, nullptr},
     {"Araç çağır", "Seçtiğin aracı yanında oluşturur.", spawn_activate, spawn_adjust, spawn_value, nullptr,
         spawn_visible},
     {"Konumu kaydet", "Sağ/sol ile yuva seç. Enter ile konumu bu oturum için kaydet.", save_spot, select_slot, slot_name, nullptr, nullptr},
@@ -1180,7 +1169,7 @@ constexpr const char* page_names[] = {"Ana menü", "Hareket", "Araç", "Oyuncu",
 constexpr const char* home_binding_ids[]={
     "action.heal","action.restore_stamina","action.refill_focus","action.focus_lock","action.stamina_lock",
     "action.waypoint","action.god","action.ammo","action.jam","action.wanted_mode","action.money","action.bank","action.stash",
-    "action.give_weapon","action.give_item","action.spawn_vehicle","action.save_position",
+    "action.give_weapon","action.give_item","action.give_equipment","action.spawn_vehicle","action.save_position",
     "action.load_position","action.undo_teleport","action.skyfall","action.set_time",
 };
 static_assert(std::size(home_binding_ids)==std::size(rows));

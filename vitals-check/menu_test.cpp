@@ -179,19 +179,57 @@ int wmain(int argc,wchar_t** argv){
     activate("Silah ver");
     require(message=="Yapışkan bomba veriliyor...");
     game.struct_size=sizeof(game);
+    static std::vector<std::string> item_queries;
     game.find_item=[](const char* name,uint32_t*) {
-        require(std::string(name)=="Adrenaline" || std::string(name)=="Adrenalin");
+        item_queries.emplace_back(name);
         return VICTORY_GAME_INVALID_ARGUMENT;
     };
+    game.item_count=[]() -> uint32_t { return 2947; };
+    game.item_info=[](uint32_t index,victory_weapon_info* out) {
+        out->type=index+1;
+        strcpy_s(out->name,"Internal catalog entry");
+        return VICTORY_GAME_OK;
+    };
     auto& supply=find("Eşya ver");
-    supply.on_adjust(supply.user,1,0,0);
-    supply.value(supply.user,value,sizeof(value));
-    require(std::string(value)=="< Adrenalin >");
+    const auto expect_supply=[&](const char* expected) {
+        supply.value(supply.user,value,sizeof(value));
+        require(std::string(value)==expected);
+    };
+    expect_supply("< Sigara >");
     game.give_weapon_result=[](uint32_t*) { return VICTORY_GAME_PENDING; };
-    activate("Eşya ver");
-    query()->on_frame(&frame);
-    query()->on_frame(&frame);
-    require(message=="Adrenalin bu adla katalogda bulunamadı");
+    const auto expect_lookup=[&](const char* row, const char* internal, const char* label) {
+        item_queries.clear();
+        activate(row);
+        for (int i=0; i<5; ++i) query()->on_frame(&frame);
+        require(!item_queries.empty() && item_queries.front()==internal);
+        require(message==std::string(label)+" bu adla katalogda bulunamadı");
+    };
+    for (auto [label, internal] : {
+        std::pair{"Adrenalin","consumable_pocket_bullshark_001"},
+        std::pair{"Zombix","consumable_pocket_pills_001"},
+        std::pair{"Bandaj","Bandage"},
+        std::pair{"Macizo puro","consumable_pocket_cigars_001"},
+        std::pair{"Driip vape","consumable_pocket_vape_001"},
+        std::pair{"Pure Manifestick","consumable_pocket_manifestick_002"},
+        std::pair{"Vitality Manifestick","consumable_pocket_manifestick_001"}
+    }) {
+        supply.on_adjust(supply.user,1,0,0);
+        expect_supply((std::string("< ")+label+" >").c_str());
+        expect_lookup("Eşya ver",internal,label);
+    }
+    supply.on_adjust(supply.user,1,0,0);
+    expect_supply("< Sigara >");
+    auto& equipment=find("Ekipman ver");
+    for (auto [label, internal] : {
+        std::pair{"Paraşüt","tool_parachute_backpack"},
+        std::pair{"Polis tarayıcı","tool_police_scanner"},
+        std::pair{"Key Cloner","tool_key_cloner"}
+    }) {
+        equipment.value(equipment.user,value,sizeof(value));
+        require(std::string(value)==std::string("< ")+label+" >");
+        expect_lookup("Ekipman ver",internal,label);
+        equipment.on_adjust(equipment.user,1,0,0);
+    }
     static int teleports=0;
     game.waypoint=[](victory_vec3* out){*out={100,200,10};return VICTORY_GAME_OK;};
     game.teleport_player=[](const victory_vec3*){++teleports;return VICTORY_GAME_OK;};

@@ -10,6 +10,7 @@
 // duration of our own call only. Runs on the frame tick, on the title thread.
 #include "game.h"
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include <algorithm>
@@ -426,15 +427,30 @@ victory_game_result VICTORY_MOD_CALL api_find_item(const char* name, uint32_t* t
     static uint16_t previous_count=0;
     static std::string query;
     static uint32_t next=0, match=0;
+    static uint32_t internal_key=0;
     if (previous!=entries || previous_count!=count || query!=name) {
         previous=entries; previous_count=count; query=name; next=0; match=0;
+        internal_key=0;
+        const std::string_view identifier(name);
+        if (identifier.starts_with("consumable_") || identifier.starts_with("tool_")) {
+            // Item definition names in the catalog are lowercase Jenkins hashes.
+            for (unsigned char ch : identifier) {
+                internal_key+=ch;
+                internal_key+=internal_key<<10;
+                internal_key^=internal_key>>6;
+            }
+            internal_key+=internal_key<<3;
+            internal_key^=internal_key>>11;
+            internal_key+=internal_key<<15;
+        }
     }
     for (unsigned budget=0; !match && next<count && budget<64; ++budget) {
         const uintptr_t entry=entries+next++*item_entry_size;
         uint32_t key=0, kind=0;
         char label[128]{};
-        if (read(entry+0x18,&kind) && kind!=weapon_item_kind && read(entry+0x10,&key) &&
-            key && game_text(key,label,sizeof(label)) && _stricmp(name,label)==0) match=key;
+        if (!read(entry+0x18,&kind) || kind==weapon_item_kind || !read(entry+0x10,&key) || !key) continue;
+        if (internal_key ? key==internal_key :
+            game_text(key,label,sizeof(label)) && _stricmp(name,label)==0) match=key;
     }
     if (match) { *type=match; return VICTORY_GAME_OK; }
     return next<count ? VICTORY_GAME_PENDING : VICTORY_GAME_INVALID_ARGUMENT;
