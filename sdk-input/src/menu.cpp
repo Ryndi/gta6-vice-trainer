@@ -77,6 +77,13 @@ struct PanelPosition {
     float grab_x=0, grab_y=0;
     bool placed=false, dragging=false;
 } panel_position;
+struct PanelBounds {
+    float x=0, y=0, w=0, h=0;
+    bool contains(float px, float py) const {
+        return px >= x && py >= y && px < x+w && py < y+h;
+    }
+} panel_bounds;
+bool game_loaded=false;
 
 using namespace menu_preferences;
 Preferences preferences;
@@ -309,6 +316,7 @@ void draw_panel(const victory_mod_frame* frame, const std::vector<Row>& rows, co
     const float max_y = std::max(0.f,height-panel_h);
     const float left = std::floor(panel_position.placed ? std::clamp(panel_position.x,0.f,max_x) : max_x/2.f);
     const float top = std::floor(panel_position.placed ? std::clamp(panel_position.y,0.f,max_y) : max_y/2.f);
+    panel_bounds = {left, top, width, panel_h};
     const float x = left + pad, right = left + width - pad;
     auto fit = [&](std::string value, float px, float room) {
         if (text_width(frame, px, value.c_str()) <= room) return value;
@@ -516,12 +524,23 @@ void VICTORY_MOD_CALL setting_activate(void* user) {
         auto next=preferences;
         next.transparency=next.transparency>=100 ? 0 : next.transparency+10;
         save_preferences(std::move(next));
+    } else if(row.id=="close_on_outside") {
+        auto next=preferences;
+        next.close_on_outside_click=!next.close_on_outside_click;
+        save_preferences(std::move(next));
+    } else if(row.id=="version_display") {
+        auto next=preferences;
+        const int mode=(static_cast<int>(next.version_display)+1)%3;
+        next.version_display=static_cast<VersionDisplay>(mode);
+        save_preferences(std::move(next));
     } else if(row.id=="update") {
         if(request_update) request_update();
     } else if(row.id=="reset") {
         Preferences next;
         next.english=preferences.english;
         next.transparency=preferences.transparency;
+        next.close_on_outside_click=preferences.close_on_outside_click;
+        next.version_display=preferences.version_display;
         save_preferences(std::move(next));
     } else {
         capture_binding=row.id;
@@ -539,6 +558,14 @@ void VICTORY_MOD_CALL setting_adjust(void* user,int direction,int,int repeat) {
         if(next.transparency!=preferences.transparency) save_preferences(std::move(next));
         return;
     }
+    if(row.id=="version_display") {
+        if(repeat) return;
+        auto next=preferences;
+        const int step=direction<0 ? 2 : 1;
+        next.version_display=static_cast<VersionDisplay>((static_cast<int>(next.version_display)+step)%3);
+        save_preferences(std::move(next));
+        return;
+    }
     if(!repeat) setting_activate(user);
 }
 void VICTORY_MOD_CALL setting_value(void* user,char* out,size_t n) {
@@ -547,6 +574,13 @@ void VICTORY_MOD_CALL setting_value(void* user,char* out,size_t n) {
         std::snprintf(out,n,"%s",preferences.english ? "English" : "Türkçe");
     } else if(row.id=="opacity") {
         std::snprintf(out,n,"< %d%% >",preferences.transparency);
+    } else if(row.id=="close_on_outside") {
+        std::snprintf(out,n,"%s",translate(preferences.close_on_outside_click ? "Açık" : "Kapalı"));
+    } else if(row.id=="version_display") {
+        const char* mode="Sadece açılışta";
+        if(preferences.version_display==VersionDisplay::Always) mode="Her zaman";
+        else if(preferences.version_display==VersionDisplay::Off) mode="Kapalı";
+        std::snprintf(out,n,"%s",translate(mode));
     } else {
         const auto name=row.id==capture_binding ? std::string(translate("Tuş bekleniyor")) : key_name(preferences.key(row.id));
         std::snprintf(out,n,"%s",name.c_str());
@@ -567,11 +601,13 @@ void VICTORY_MOD_CALL api_add_settings(const int* current_page,int settings_page
         item.label=label; item.description=description; item.user=&row;
         item.visible=setting_visible; item.on_activate=setting_activate;
         if(row.id!="reset" && row.id!="update") item.value=setting_value;
-        if(row.id=="language" || row.id=="opacity") item.on_adjust=setting_adjust;
+        if(row.id=="language" || row.id=="opacity" || row.id=="close_on_outside" || row.id=="version_display") item.on_adjust=setting_adjust;
         api_add_item(&item);
     };
     add("Dil","language","Menü dilini Türkçe ve İngilizce arasında değiştirir.");
     add("Menü saydamlığı","opacity","Menü arka planının saydamlığını ayarlar.");
+    add("Dışarı tıklayınca kapat","close_on_outside","Menü dışına tıklandığında trainer penceresini kapatır.");
+    add("Sol altta sürüm bilgisi","version_display","Kapalıyken sol alttaki kurulu sürüm yazısının ne zaman görüneceğini seçer.");
     add("Tuşları sıfırla","reset","Menü tuşlarını varsayılana döndürür ve işlem kısayollarını kaldırır.");
     if(request_update) add("Güncellemeyi indir","update","Yeni sürüm varsa indirir. Kurulum oyun kapandıktan sonra yapılır.");
     for(auto control : controls) add(control.label,control.id,"Seç ve yeni tuşa bas.");
@@ -720,7 +756,10 @@ void frame(const victory_mod_frame* frame) {
     }
     if (!open) {
         auto shortcut=key_name(preferences.key(Toggle))+"  "+translate("Mod menüsü");
-        if(!installed_version.empty()) shortcut+="  |  "+std::string(translate("Kurulu"))+" v"+installed_version;
+        const bool show_version=!installed_version.empty() &&
+            (preferences.version_display==VersionDisplay::Always ||
+            (preferences.version_display==VersionDisplay::StartupOnly && !game_loaded));
+        if(show_version) shortcut+="  |  "+std::string(translate("Kurulu"))+" v"+installed_version;
         draw_text(frame, 24.0f, static_cast<float>(frame->height) - 36.0f, 18.0f, 0xA7B0C0FF, shortcut.c_str());
         return;
     }
@@ -763,8 +802,10 @@ void frame(const victory_mod_frame* frame) {
         bool activate=false;
         int adjust=0;
         if(!panel_position.dragging && hit_generation==generation && frame->width==hit_width && frame->height==hit_height) {
+            bool hit_any=false;
             for(auto h=targets.rbegin();h!=targets.rend();++h) {
                 if(!h->contains(pointer_x,pointer_y))continue;
+                hit_any=true;
                 if(wheel_steps)step=wheel_steps>0 ? -1 : 1;
                 if(!pointer_click)break;
                 if(h->kind==Hit::Close){ open=false; targets.clear(); return; }
@@ -781,6 +822,11 @@ void frame(const victory_mod_frame* frame) {
                 else if(h->kind==Hit::Adjust)adjust=h->argument;
                 else activate=true;
                 break;
+            }
+            if(!hit_any && pointer_click && !capturing && preferences.close_on_outside_click &&
+                pointer_x >= 0 && pointer_y >= 0 && panel_bounds.w > 0 && panel_bounds.h > 0 &&
+                !panel_bounds.contains(pointer_x,pointer_y)) {
+                open=false; targets.clear(); return;
             }
         }
         if (step<0) {
@@ -857,6 +903,10 @@ void frame(const victory_mod_frame* frame) {
         return; // rows changed under us: draw the new set on the next frame
     }
     draw_panel(frame, rows, info_lines, translate(description));
+}
+
+void set_game_loaded(bool loaded) {
+    game_loaded = loaded;
 }
 
 const victory_menu_api* api() {

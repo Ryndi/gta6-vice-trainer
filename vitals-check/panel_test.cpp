@@ -93,7 +93,7 @@ static void preferences_interactions() {
     menu::api()->add_item(&action);
     int page=1;
     menu::api()->add_settings(&page,1);
-    if(menu::items.size()!=14) std::exit(26);
+    if(menu::items.size()!=16) std::exit(26);
     victory_mod_frame f{};
     f.width=1280;f.height=720;w=1280;h=720;
     f.draw_rect=rect; f.draw_text=text; f.measure_text=measure; f.delta_seconds=.1f;
@@ -111,7 +111,7 @@ static void preferences_interactions() {
     tick(VK_RIGHT);
     if(menu::preferences.transparency!=10) std::exit(27);
 
-    menu::selected=12; // Settings contains language, opacity, reset, nine controls and one action.
+    menu::selected=14; // Settings contains language, opacity, close_on_outside, version_display, reset, nine controls and one action.
     tick(VK_RETURN);
     tick();
     tick(VK_F5); // F5 is already assigned to opening the menu.
@@ -126,14 +126,14 @@ static void preferences_interactions() {
     if(!saved.english || saved.transparency!=10 || saved.key("action.heal")!='K') std::exit(31);
 
     tick(VK_F5);
-    menu::selected=3;
+    menu::selected=5;
     tick(VK_RETURN);
     tick();
     tick('P');
     tick('P');
     if(menu::open || menu::preferences.key(menu_preferences::Toggle)!='P') std::exit(32);
     tick('P');
-    menu::selected=12;
+    menu::selected=14;
     tick(VK_RETURN);
     tick();
     tick(VK_BACK);
@@ -163,6 +163,34 @@ static void preferences_interactions() {
        !displayed("Update installed · v0.14.1 → v0.14.2") || !displayed("Trainer menu  |  Installed v0.14.2") ||
        displayed("Trainer menu  |  v0.14.1 → v0.14.2"))
         std::exit(36);
+    menu::set_game_loaded(true);
+    update_text.clear();
+    capture_updates=true;
+    tick();
+    capture_updates=false;
+    if(displayed("Installed v0.14.2")) std::exit(41);
+    tick('P');
+    menu::selected=3;
+    tick(VK_RIGHT);
+    tick('P');
+    update_text.clear();
+    capture_updates=true;
+    tick();
+    capture_updates=false;
+    if(!displayed("Trainer menu  |  Installed v0.14.2")) std::exit(42);
+    tick('P');
+    menu::pointer_input(1270,710,true,0);
+    tick();
+    menu::pointer_input(-1,-1,false,0);
+    if(menu::open) std::exit(43);
+    tick('P');
+    menu::selected=2;
+    tick(VK_RETURN);
+    menu::pointer_input(1270,710,true,0);
+    tick();
+    menu::pointer_input(-1,-1,false,0);
+    if(!menu::open || menu::preferences.close_on_outside_click) std::exit(44);
+    tick('P');
     update_text.clear();
     menu::notices.clear();
     menu::show_update(*update_feed::parse("available|0.14.2|0.14.3"),false);

@@ -27,9 +27,13 @@ inline bool allowed(unsigned key) {
         key!=VK_LMENU && key!=VK_RMENU;
 }
 
+enum class VersionDisplay : int { StartupOnly = 0, Always = 1, Off = 2 };
+
 struct Preferences {
     bool english=true;
     int transparency=0;
+    bool close_on_outside_click=true;
+    VersionDisplay version_display=VersionDisplay::StartupOnly;
     std::map<std::string,unsigned,std::less<>> keys;
 
     Preferences() { for (auto control : controls) keys.emplace(control.id,control.key); }
@@ -63,6 +67,13 @@ inline Preferences load(const std::filesystem::path& path) {
         const auto id=line.substr(0,split);
         const auto text=line.substr(split+1);
         if(id=="language") { prefs.english=text=="en"; continue; }
+        if(id=="close_on_outside") { prefs.close_on_outside_click=text!="0" && text!="false"; continue; }
+        if(id=="version_display") {
+            if(text=="always") prefs.version_display=VersionDisplay::Always;
+            else if(text=="off") prefs.version_display=VersionDisplay::Off;
+            else prefs.version_display=VersionDisplay::StartupOnly;
+            continue;
+        }
         if(id=="transparency") {
             int value=0;
             const auto [end,error]=std::from_chars(text.data(),text.data()+text.size(),value);
@@ -84,7 +95,14 @@ inline Preferences load(const std::filesystem::path& path) {
     std::array<bool,256> used{};
     for(const auto& [id,key] : prefs.keys) {
         if(!key) continue;
-        if(used[key]) { Preferences defaults; defaults.english=prefs.english; defaults.transparency=prefs.transparency; return defaults; }
+        if(used[key]) {
+            Preferences defaults;
+            defaults.english=prefs.english;
+            defaults.transparency=prefs.transparency;
+            defaults.close_on_outside_click=prefs.close_on_outside_click;
+            defaults.version_display=prefs.version_display;
+            return defaults;
+        }
         used[key]=true;
     }
     return prefs;
@@ -100,6 +118,9 @@ inline bool save(const std::filesystem::path& path,const Preferences& prefs) {
     std::ofstream output(temporary,std::ios::trunc);
     output << "language=" << (prefs.english ? "en" : "tr") << '\n';
     output << "transparency=" << prefs.transparency << '\n';
+    output << "close_on_outside=" << (prefs.close_on_outside_click ? "1" : "0") << '\n';
+    output << "version_display=" << (prefs.version_display == VersionDisplay::Always ? "always"
+        : (prefs.version_display == VersionDisplay::Off ? "off" : "startup")) << '\n';
     for(const auto& [id,key] : prefs.keys) output << id << '=' << key << '\n';
     output.close();
     if(output && MoveFileExW(temporary.c_str(),path.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH)) return true;

@@ -36,6 +36,7 @@ void frame(const victory_mod_frame* frame);
 void notify(victory_menu_tone tone, const char* text);
 void configure_updates(const char* installed_version, void (*request)());
 void show_update(const update_feed::Event& event, bool manual);
+void set_game_loaded(bool loaded);
 const victory_menu_api* api();
 
 } // namespace menu

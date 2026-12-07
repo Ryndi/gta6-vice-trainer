@@ -483,6 +483,7 @@ void run_frame(const victory_mod_frame& frame) {
         }
     }
     updater.tick();
+    menu::set_game_loaded(game::api()->weapon_count() > 0);
     menu::frame(&frame);
 }
 
