@@ -1241,7 +1241,7 @@ void update_wanted_reset() {
 }
 void VICTORY_MOD_CALL extra_apply(void* u) {
     auto& state=*static_cast<ExtraRow*>(u);
-    if(pending_extra>=0 || wanted_reset.target>=0) { set_status(VICTORY_MENU_INFO,"Önceki işlem sürüyor"); return; }
+    if(wanted_reset.target>=0) { set_status(VICTORY_MENU_INFO,"Önceki işlem sürüyor"); return; }
     const auto& spec=extras::features[state.id];
     int option=spec.toggle ? !extra_control(1,state.id) : state.choice;
     if (state.id == extras::Launch) {

@@ -255,6 +255,9 @@ int main(){
     occupied={};
     check(run(ClearVehicleTarget,0,1)==ClearVehicleTarget+1,ClearVehicleTarget,0);
     check(run(Nearest,0,3)==Nearest+1 && seatWrite==vehicle_access::nearby,Nearest,0);
+    check(extraControl(0,CarJump,0)==1 && extraControl(0,Clock,0)==1,CarJump,0);
+    extension::tick(player);
+    check(extraControl(2,0,0)==Clock+1,Clock,0);
     ready=false;check(!extraControl(0,Clock,0),Clock,0);
     std::printf("%d action and state checks passed\n",checks);
 }

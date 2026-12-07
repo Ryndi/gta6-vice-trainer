@@ -780,14 +780,20 @@ void frame(const victory_mod_frame* frame) {
     }
     faulted_owner = nullptr;
     if(!capturing && (!open || !settings_visible())) {
+        std::vector<std::pair<void*,victory_menu_item>> triggered;
         for(const auto& item : items) {
             if(item.binding_id.empty() || !item.callbacks.on_activate) continue;
             const auto key=preferences.key(item.binding_id);
             if(!key || !frame->key_pressed(key)) continue;
-            const auto callbacks=item.callbacks;
-            call_mod(item.owner,call::activate,&callbacks,callbacks.user,nullptr);
-            if(faulted_owner) remove_owner(faulted_owner);
-            break;
+            triggered.emplace_back(item.owner,item.callbacks);
+        }
+        for(const auto& [owner,callbacks] : triggered) {
+            call_mod(owner,call::activate,&callbacks,callbacks.user,nullptr);
+            if(faulted_owner) {
+                remove_owner(faulted_owner);
+                faulted_owner=nullptr;
+                break;
+            }
         }
     }
     if (!open || !pointer_down) panel_position.dragging=false;

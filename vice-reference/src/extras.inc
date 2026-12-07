@@ -2,6 +2,7 @@
 #include <array>
 #include <cmath>
 #include <cctype>
+#include <deque>
 #include <mutex>
 #include <algorithm>
 #include "vehicle_target.inc"
@@ -10,29 +11,38 @@ namespace extension {
 using namespace extras;
 constexpr int idle = -1;
 constexpr ULONGLONG maxQueueAgeMs = 5000;
+constexpr size_t maxQueueSize = 16;
 struct QueuedAction {
     int encoded = idle;
     ULONGLONG queuedAt = 0;
 };
-QueuedAction command;
+std::deque<QueuedAction> commandQueue;
 std::mutex commandMutex;
 
 bool enqueueAction(int encoded) {
     std::lock_guard<std::mutex> lock(commandMutex);
-    if(command.encoded!=idle)return false;
-    command={encoded, GetTickCount64()};
+    if (commandQueue.size() >= maxQueueSize) return false;
+    for (const auto& entry : commandQueue) {
+        if (entry.encoded == encoded) return false;
+    }
+    commandQueue.push_back({encoded, GetTickCount64()});
     return true;
 }
 bool expireAction() {
     std::lock_guard<std::mutex> lock(commandMutex);
-    if(command.encoded==idle || GetTickCount64()-command.queuedAt<maxQueueAgeMs)return false;
-    command={};
-    return true;
+    const ULONGLONG now = GetTickCount64();
+    bool expired = false;
+    while (!commandQueue.empty() && now - commandQueue.front().queuedAt >= maxQueueAgeMs) {
+        commandQueue.pop_front();
+        expired = true;
+    }
+    return expired;
 }
 QueuedAction takeAction() {
     std::lock_guard<std::mutex> lock(commandMutex);
-    auto next=command;
-    command={};
+    if (commandQueue.empty()) return {};
+    auto next = commandQueue.front();
+    commandQueue.pop_front();
     return next;
 }
 std::atomic<int> completion{0};
@@ -419,7 +429,8 @@ void tick(Ped p) {
     if(releaseRun.exchange(false)){
         {
             std::lock_guard<std::mutex> lock(commandMutex);
-            if(command.encoded!=idle && command.encoded/16==Run)command={};
+            commandQueue.erase(std::remove_if(commandQueue.begin(), commandQueue.end(),
+                [](const QueuedAction& q) { return q.encoded / 16 == Run; }), commandQueue.end());
         }
         activeOptions[Run]=0;
         releaseRunOverride();
@@ -433,21 +444,21 @@ void tick(Ped p) {
             if (pending.camera_targeted || pending.id==SelectVehicleTarget) vehicle_target::publish(p);
             pending={};completion=result;
         }
-    } else {
+    }
+    while (pending.id == Count) {
         auto queued=takeAction();
-        if(queued.encoded!=idle){
-            auto before=nativeFailureCount();
-            int result;
-            if(GetTickCount64()-queued.queuedAt>=maxQueueAgeMs) result=-9;
-            else if(lastPed.valid() && p!=lastPed && queued.encoded!=Nitro*16) result=-1;
-            else result=apply(Id(queued.encoded/16),queued.encoded%16,p);
-            if(nativeFailureCount()!=before && queued.encoded/16!=AllVitals){pending={};result=-6;}
-            if(result!=deferred){
-                if (vehicle_target::explicit_selection && p.valid() &&
-                    features[queued.encoded/16].page==extras::Vehicle)
-                    vehicle_target::publish(p);
-                completion=result;
-            }
+        if(queued.encoded==idle) break;
+        auto before=nativeFailureCount();
+        int result;
+        if(GetTickCount64()-queued.queuedAt>=maxQueueAgeMs) result=-9;
+        else if(lastPed.valid() && p!=lastPed && queued.encoded!=Nitro*16) result=-1;
+        else result=apply(Id(queued.encoded/16),queued.encoded%16,p);
+        if(nativeFailureCount()!=before && queued.encoded/16!=AllVitals){pending={};result=-6;}
+        if(result!=deferred){
+            if (vehicle_target::explicit_selection && p.valid() &&
+                features[queued.encoded/16].page==extras::Vehicle)
+                vehicle_target::publish(p);
+            completion=result;
         }
     }
     static ULONGLONG last_target_refresh=0;
