@@ -74,6 +74,11 @@ size_t selected_model = 0;
 float models_timer = 0.0f;
 bool spawn_pending = false;
 uint32_t spawn_pending_model = 0;
+bool spawn_vitals_pending = false;
+int spawn_category = 0;
+int spawn_item_index = 0;
+bool spawn_enter_vehicle = true;
+int current_page = extras::Home;
 
 template<class... Args>
 void set_status(victory_menu_tone tone, const char* format,Args... args) {
@@ -968,11 +973,110 @@ void refresh_models() {
     }
 }
 
+int vehicle_spawn_control(int op, int arg1 = 0, int arg2 = 0) {
+    auto module = GetModuleHandleW(L"PlayerVitals.dll");
+    using Fn = int(*)(int, int, int);
+    const auto fn = module ? reinterpret_cast<Fn>(GetProcAddress(module, "vehicleSpawnControl")) : nullptr;
+    return fn ? fn(op, arg1, arg2) : 0;
+}
+
+int vehicle_spawn_info(int category, int index, uint64_t* model, char* display, int display_cap,
+                       char* internal_name, int internal_cap) {
+    auto module = GetModuleHandleW(L"PlayerVitals.dll");
+    using Fn = int(*)(int, int, uint64_t*, char*, int, char*, int);
+    const auto fn = module ? reinterpret_cast<Fn>(GetProcAddress(module, "vehicleSpawnInfo")) : nullptr;
+    return fn ? fn(category, index, model, display, display_cap, internal_name, internal_cap) : 0;
+}
+
+bool vehicle_spawn_vitals_ready() {
+    return vehicle_spawn_control(1, 0, 0) > 0 && vehicle_spawn_control(5, 0, 0) > 0;
+}
+
+int VICTORY_MOD_CALL spawn_category_visible(void*) {
+    return current_page == extras::Vehicle && vehicle_spawn_vitals_ready();
+}
+
+void VICTORY_MOD_CALL spawn_category_adjust(void*, int direction, int, int) {
+    const int cats = vehicle_spawn_control(5, 0, 0);
+    if (cats <= 0) return;
+    spawn_category = (spawn_category % cats + cats + (direction > 0 ? 1 : cats - 1)) % cats;
+    spawn_item_index = 0;
+}
+
+void VICTORY_MOD_CALL spawn_category_value(void*, char* out, size_t size) {
+    const int cats = vehicle_spawn_control(5, 0, 0);
+    if (cats <= 0) {
+        local_format(out, size, "hazır değil");
+        return;
+    }
+    const int cat = (spawn_category % cats + cats) % cats;
+    char name[96]{};
+    if (!vehicle_spawn_info(-1, cat, nullptr, name, static_cast<int>(sizeof(name)), nullptr, 0)) {
+        local_format(out, size, "hazır değil");
+        return;
+    }
+    local_format(out, size, "<  %s  (%d/%d)  >", local_text(name), cat + 1, cats);
+}
+
 int VICTORY_MOD_CALL spawn_visible(void*) {
-    return game->available(VICTORY_GAME_FEATURE_VEHICLES);
+    return current_page == extras::Vehicle &&
+        (vehicle_spawn_vitals_ready() || game->available(VICTORY_GAME_FEATURE_VEHICLES));
+}
+
+int VICTORY_MOD_CALL spawn_enter_visible(void*) {
+    return current_page == extras::Vehicle && vehicle_spawn_vitals_ready();
+}
+
+void VICTORY_MOD_CALL spawn_enter_activate(void*) {
+    spawn_enter_vehicle = !spawn_enter_vehicle;
+    set_status(VICTORY_MENU_INFO, spawn_enter_vehicle
+        ? "Çağrılan araca otomatik binilecek"
+        : "Araç kilidi açık olarak yanına bırakılacak");
+}
+
+void VICTORY_MOD_CALL spawn_enter_value(void*, char* out, size_t size) {
+    local_format(out, size, "%s", local_text(spawn_enter_vehicle ? "AÇIK" : "KAPALI"));
+}
+
+const char* VICTORY_MOD_CALL spawn_describe(void*) {
+    if (vehicle_spawn_vitals_ready()) {
+        return local_text("Seçili aracı önünde oluşturur. Shift ile listede onar onar ilerlersin.");
+    }
+    return local_text("Seçtiğin aracı yanında oluşturur.");
 }
 
 void VICTORY_MOD_CALL spawn_activate(void*) {
+    if (vehicle_spawn_vitals_ready()) {
+        if (spawn_vitals_pending || vehicle_spawn_control(4, 0, 0)) {
+            set_status(VICTORY_MENU_INFO, "Önceki işlem sürüyor");
+            return;
+        }
+        if (!vehicle_spawn_control(0, 0, 0)) {
+            set_status(VICTORY_MENU_BAD, "Araç çağırma kullanılamıyor");
+            return;
+        }
+        const int count = vehicle_spawn_control(1, spawn_category, 0);
+        if (count <= 0) {
+            set_status(VICTORY_MENU_BAD, "Bu sınıfta araç modeli bulunamadı");
+            return;
+        }
+        const int idx = (spawn_item_index % count + count) % count;
+        char name[128]{};
+        vehicle_spawn_info(spawn_category, idx, nullptr, name, static_cast<int>(sizeof(name)), nullptr, 0);
+        const int encoded = (idx & 0xFFFF) | (spawn_enter_vehicle ? 0x10000 : 0);
+        const int queued = vehicle_spawn_control(2, spawn_category, encoded);
+        if (queued < 0) {
+            set_status(VICTORY_MENU_INFO, "Önceki işlem sürüyor");
+            return;
+        }
+        if (queued == 0) {
+            set_status(VICTORY_MENU_BAD, "Araç çağırma kullanılamıyor");
+            return;
+        }
+        spawn_vitals_pending = true;
+        set_status(VICTORY_MENU_INFO, "%s çağrılıyor...", name[0] ? local_text(name) : local_text("Araç"));
+        return;
+    }
     if (spawn_pending) {
         set_status(VICTORY_MENU_INFO, "Önceki işlem sürüyor");
         return;
@@ -996,13 +1100,35 @@ void VICTORY_MOD_CALL spawn_activate(void*) {
     }
 }
 
-void VICTORY_MOD_CALL spawn_adjust(void*, int direction, int, int) {
+void VICTORY_MOD_CALL spawn_adjust(void*, int direction, int large, int) {
+    if (vehicle_spawn_vitals_ready()) {
+        const int count = vehicle_spawn_control(1, spawn_category, 0);
+        if (count <= 0) return;
+        const int step = (std::min)(large ? 10 : 1, count);
+        spawn_item_index = (spawn_item_index % count + count + (direction > 0 ? step : count - step)) % count;
+        return;
+    }
     if (model_count) {
         selected_model = (selected_model + model_count + (direction > 0 ? 1 : model_count - 1)) % model_count;
     }
 }
 
 void VICTORY_MOD_CALL spawn_value(void*, char* out, size_t size) {
+    if (vehicle_spawn_vitals_ready()) {
+        const int count = vehicle_spawn_control(1, spawn_category, 0);
+        if (count <= 0) {
+            local_format(out, size, "model yüklenmedi");
+            return;
+        }
+        const int idx = (spawn_item_index % count + count) % count;
+        char name[128]{};
+        if (!vehicle_spawn_info(spawn_category, idx, nullptr, name, static_cast<int>(sizeof(name)), nullptr, 0)) {
+            local_format(out, size, "model yüklenmedi");
+            return;
+        }
+        local_format(out, size, "<  %s  (%d/%d)  >", local_text(name), idx + 1, count);
+        return;
+    }
     if (!model_count) {
         local_format(out, size, "model yüklenmedi");
         return;
@@ -1016,6 +1142,46 @@ void VICTORY_MOD_CALL spawn_value(void*, char* out, size_t size) {
 }
 
 void update_spawn() {
+    if (spawn_vitals_pending) {
+        const int done = vehicle_spawn_control(3, 0, 0);
+        if (done == 0) {
+            if (!vehicle_spawn_control(4, 0, 0)) {
+                return;
+            }
+            return;
+        }
+        spawn_vitals_pending = false;
+        switch (done) {
+        case 1:
+            set_status(VICTORY_MENU_GOOD, "Araç önünde oluşturuldu (kilidi açıldı)");
+            break;
+        case 2:
+            set_status(VICTORY_MENU_GOOD, "Araç oluşturuldu ve sürücü koltuğuna geçildi");
+            break;
+        case -1:
+            set_status(VICTORY_MENU_BAD, "Araç çağırmak için karakterin hazır olmasını bekle");
+            break;
+        case -2:
+            set_status(VICTORY_MENU_BAD, "Kopyalanacak mevcut veya yakında araç bulunamadı");
+            break;
+        case -3:
+            set_status(VICTORY_MENU_BAD, "Bu araç modeli bu oyun oturumunda kullanılamıyor");
+            break;
+        case -4:
+            set_status(VICTORY_MENU_BAD, "Araç modeli yüklenirken zaman aşımı oluştu");
+            break;
+        case -5:
+            set_status(VICTORY_MENU_BAD, "Oyun aracı reddetti. Başka bir model seç");
+            break;
+        case -7:
+            set_status(VICTORY_MENU_INFO, "Araç oluşturuldu ancak sürücü koltuğuna geçiş doğrulanamadı");
+            break;
+        default:
+            set_status(VICTORY_MENU_BAD, "Araç çağrılamadı. Tekrar dene veya başka model seç (gta6-mod-sdk.log)");
+            break;
+        }
+        return;
+    }
     if (!spawn_pending) {
         return;
     }
@@ -1224,8 +1390,6 @@ constexpr row rows[] = {
         weapon_adjust, weapon_value, nullptr, nullptr},
     {"Eşya ver", "Seçili eşyadan bir adet envantere eklemeyi dener.", supply_activate<supplies>, supply_adjust<supplies>, supply_value<supplies>, nullptr, nullptr},
     {"Ekipman ver", "Seçili ekipmanı envantere eklemeyi dener.", supply_activate<equipment>, supply_adjust<equipment>, supply_value<equipment>, nullptr, nullptr},
-    {"Araç çağır", "Seçtiğin aracı yanında oluşturur.", spawn_activate, spawn_adjust, spawn_value, nullptr,
-        spawn_visible},
     {"Konumu kaydet", "Sağ/sol ile yuva seç. Enter ile konumu bu oturum için kaydet.", save_spot, select_slot, slot_name, nullptr, nullptr},
     {"Kayıtlı konuma git", "Yaya durumdayken seçili yuvadaki konuma gider.", return_to_slot, select_slot, slot_name, nullptr, nullptr},
     {"Işınlanmayı geri al", "Harita işareti, kayıtlı konum veya Skyfall ile taşınmadan önceki yerine döner.", undo_teleport, nullptr, nullptr, nullptr, nullptr},
@@ -1233,13 +1397,12 @@ constexpr row rows[] = {
     {"Saati ayarla", "Oyun saatini seçtiğin saate getirir.", time_activate, time_adjust, time_value, nullptr, nullptr},
 };
 
-int current_page = extras::Home;
 constexpr const char* page_names[] = {"Ana menü", "Hareket", "Araç", "Oyuncu", "Dünya", "Ayarlar"};
 constexpr const char* home_binding_ids[]={
     "action.heal","action.restore_stamina","action.refill_focus","action.focus_lock","action.stamina_lock",
     "action.waypoint","action.god","action.ammo","action.jam","action.explosive_ammo","action.one_shot_kill",
     "action.wanted_mode","action.money","action.bank","action.stash",
-    "action.give_weapon","action.give_item","action.give_equipment","action.spawn_vehicle","action.save_position",
+    "action.give_weapon","action.give_item","action.give_equipment","action.save_position",
     "action.load_position","action.undo_teleport","action.skyfall","action.set_time",
 };
 static_assert(std::size(home_binding_ids)==std::size(rows));
@@ -1479,6 +1642,36 @@ void VICTORY_MOD_CALL on_load(const victory_mod_host_api* host) {
         item.binding_id=binding.c_str();
         if (i==extras::SelectVehicleTarget) item.describe=vehicle_target_description;
         menu->add_item(&item);
+        if (i==extras::ClearVehicleTarget) {
+            victory_menu_item cat_item{}; cat_item.struct_size = sizeof(cat_item);
+            cat_item.label = "Araç sınıfı";
+            cat_item.description = "Çağrılacak araç listesini kategoriye göre filtreler.";
+            cat_item.on_adjust = spawn_category_adjust;
+            cat_item.value = spawn_category_value;
+            cat_item.visible = spawn_category_visible;
+            cat_item.binding_id = "action.vehicle_spawn_category";
+            menu->add_item(&cat_item);
+
+            victory_menu_item spawn_item{}; spawn_item.struct_size = sizeof(spawn_item);
+            spawn_item.label = "Araç çağır";
+            spawn_item.description = "Seçili aracı önünde oluşturur. Shift ile listede onar onar ilerlersin.";
+            spawn_item.on_activate = spawn_activate;
+            spawn_item.on_adjust = spawn_adjust;
+            spawn_item.value = spawn_value;
+            spawn_item.describe = spawn_describe;
+            spawn_item.visible = spawn_visible;
+            spawn_item.binding_id = "action.spawn_vehicle";
+            menu->add_item(&spawn_item);
+
+            victory_menu_item enter_item{}; enter_item.struct_size = sizeof(enter_item);
+            enter_item.label = "Çağrılan araca bin";
+            enter_item.description = "Araç oluşturulduğunda sürücü koltuğuna otomatik geçer.";
+            enter_item.on_activate = spawn_enter_activate;
+            enter_item.value = spawn_enter_value;
+            enter_item.visible = spawn_enter_visible;
+            enter_item.binding_id = "action.vehicle_spawn_enter";
+            menu->add_item(&enter_item);
+        }
     }
     if(settings_available) menu->add_settings(&current_page,extras::Settings);
     char line[96];

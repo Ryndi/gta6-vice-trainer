@@ -130,7 +130,7 @@ int wmain(int argc,wchar_t** argv){
     }
     catalogName="Shotgun";
     auto& cat=find("Kategori");
-    for(int count:{6,18,4,12}){
+    for(int count:{6,19,4,12}){
         cat.on_activate(cat.user);
         int shown=0;for(const auto& r:rows)if(r.visible && r.visible(r.user))++shown;
         require(shown==count);
@@ -280,6 +280,12 @@ int wmain(int argc,wchar_t** argv){
     require(spawnCalls==2 && requestedModel==102);
     query()->on_frame(&frame);
     require(tone==VICTORY_MENU_GOOD && message=="Araç önünde oluşturuldu");
+    const auto idx_clear=[&](){ for(size_t i=0;i<rows.size();++i) if(std::string(rows[i].label)=="Araç hedefini bırak") return i; return size_t(9999); }();
+    const auto idx_cat=[&](){ for(size_t i=0;i<rows.size();++i) if(std::string(rows[i].label)=="Araç sınıfı") return i; return size_t(9999); }();
+    const auto idx_spawn=[&](){ for(size_t i=0;i<rows.size();++i) if(std::string(rows[i].label)=="Araç çağır") return i; return size_t(9999); }();
+    const auto idx_enter=[&](){ for(size_t i=0;i<rows.size();++i) if(std::string(rows[i].label)=="Çağrılan araca bin") return i; return size_t(9999); }();
+    const auto idx_repair=[&](){ for(size_t i=0;i<rows.size();++i) if(std::string(rows[i].label)=="Aracı onar") return i; return size_t(9999); }();
+    require(idx_clear+1==idx_cat && idx_cat+1==idx_spawn && idx_spawn+1==idx_enter && idx_enter<idx_repair);
 
     static int focus=0;
     game.focus_lock_state=[](){return focus;};

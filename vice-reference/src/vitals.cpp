@@ -5,6 +5,8 @@
 #include <cmath>
 #include <algorithm>
 #include <array>
+#include <cstdio>
+#include <mutex>
 #include <vector>
 
 // Only the script fiber touches player state. The menu thread queues a single action.
@@ -14,6 +16,7 @@ std::atomic<bool> ready{false}, endless{false};
 std::atomic<bool> healthAvailable{false}, staminaAvailable{false};
 }
 #include "vehicle_access.inc"
+#include "vehicle_spawn.inc"
 #include "extras.inc"
 #include "restore_stamina.inc"
 
@@ -57,7 +60,7 @@ extern "C" __declspec(dllexport) int vitalsControl(int action) {
     if (action == 0) return ready.load();
     if (action == 4) return endless.load();
     if (action == 5) return result.exchange(0);
-    if (action == 6) { extension::releaseRun=true; endless = false; request = 0; result = 0; return 1; }
+    if (action == 6) { vehicle_spawn::release(); extension::releaseRun=true; endless = false; request = 0; result = 0; return 1; }
     if (action == 3 && endless.load()) { endless = false; return 1; }
     if (!ready.load()) return 0;
     if ((action == 1 && !healthAvailable) ||
@@ -67,6 +70,17 @@ extern "C" __declspec(dllexport) int vitalsControl(int action) {
         nativeExists(0xCB46515410D66217ull) && nativeExists(0xA062B76B21937A68ull);
     int idle = 0;
     return (action == 1 || action == 2 || action == 7) && request.compare_exchange_strong(idle, action);
+}
+
+extern "C" __declspec(dllexport) int vehicleSpawnControl(int op, int arg1, int arg2) {
+    return vehicle_spawn::control(op, arg1, arg2);
+}
+
+extern "C" __declspec(dllexport) int vehicleSpawnInfo(
+    int category, int index, uint64_t* out_model, char* out_display, int display_cap,
+    char* out_internal, int internal_cap) {
+    return vehicle_spawn::info_for(category, index, out_model, out_display, display_cap,
+        out_internal, internal_cap) ? 1 : 0;
 }
 
 namespace {
@@ -173,6 +187,7 @@ void runVitals() {
             }
             item_result=increased ? 1 : -1;
         }
+        vehicle_spawn::tick(ped);
         extension::tick(ped);
         WAIT(0);
     }

@@ -19,14 +19,14 @@ function Build-Component($Name, $Targets, $Options = @()) {
 Build-Component 'sdk-input' @('victory_mod_host', 'menu_focus', 'host_reload_test', 'host_reload_fixture') @('-DGTA6_MOD_SDK_DEPLOY=OFF')
 Build-Component 'cheat-source' @('cheat_menu_mod') @('-DGTA6_MOD_SDK_DEPLOY=OFF', "-DFETCHCONTENT_SOURCE_DIR_GTA6_MOD_SDK=$root/sdk-input", "-DTRAINER_VERSION=$version")
 Build-Component 'vice-reference' @('ViceHook', 'ViceMenu', 'selftest', 'reloadtest', 'testplugin') @('-DVICEHOOK_BUILD_STANDALONE=ON')
-Build-Component 'vitals-check' @('panel_test', 'menu_test', 'extras_test', 'vehicle_target_test', 'update_runner_test', 'vitals_test')
+Build-Component 'vitals-check' @('panel_test', 'menu_test', 'extras_test', 'vehicle_target_test', 'vehicle_spawn_test', 'update_runner_test', 'vitals_test')
 
 function Invoke-BuiltTest([string]$Path, [string[]]$Arguments = @()) {
     & (Join-Path $build $Path) @Arguments
     if ($LASTEXITCODE -ne 0) { throw "$Path failed ($LASTEXITCODE)" }
 }
 
-foreach ($name in @('panel_test', 'extras_test', 'vehicle_target_test', 'update_runner_test', 'vitals_test')) {
+foreach ($name in @('panel_test', 'extras_test', 'vehicle_target_test', 'vehicle_spawn_test', 'update_runner_test', 'vitals_test')) {
     Invoke-BuiltTest "vitals-check/Release/$name.exe"
 }
 Invoke-BuiltTest 'vitals-check/Release/menu_test.exe' (Join-Path $build 'cheat-source/Release/GTA6ViceTrainer.dll')

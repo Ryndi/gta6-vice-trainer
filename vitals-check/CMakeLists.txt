@@ -8,6 +8,8 @@ target_include_directories(panel_test PRIVATE ../sdk-input/include ../sdk-input/
 target_compile_definitions(panel_test PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
 add_executable(extras_test extras_test.cpp)
 add_executable(vehicle_target_test vehicle_target_test.cpp)
+add_executable(vehicle_spawn_test vehicle_spawn_test.cpp)
+target_compile_definitions(vehicle_spawn_test PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
 add_executable(menu_test menu_test.cpp)
 set(update_script "${CMAKE_CURRENT_SOURCE_DIR}/update_runner_fixture.ps1")
 set(update_public_key "${CMAKE_CURRENT_SOURCE_DIR}/../scripts/ReleasePublicKey.xml")
