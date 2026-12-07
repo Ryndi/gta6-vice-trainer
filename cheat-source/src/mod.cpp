@@ -789,6 +789,10 @@ template<auto& list> int supply_index=0;
 const Supply* pending_supply=nullptr;
 size_t supply_query=0;
 bool supply_submitted=false;
+bool supply_sdk_pending=false;
+uint32_t supply_type=0;
+int supply_before_count=-1;
+float supply_check_timer=0.0f;
 template<auto& list>
 void VICTORY_MOD_CALL supply_adjust(void*,int direction,int,int) {
     constexpr int count=static_cast<int>(std::size(list));
@@ -808,12 +812,45 @@ void VICTORY_MOD_CALL supply_activate(void*) {
     pending_supply=&list[supply_index<list>];
     supply_query=0;
     supply_submitted=false;
+    supply_sdk_pending=false;
+    supply_type=0;
+    supply_before_count=-1;
+    supply_check_timer=0.0f;
     set_status(VICTORY_MENU_INFO,"%s katalogda aranıyor",local_text(pending_supply->label));
 }
-void update_supply() {
+void update_supply(float delta) {
     if (!pending_supply) return;
     const char* label=local_text(pending_supply->label);
-    if(supply_submitted) {
+    if(supply_sdk_pending) {
+        const auto result=game->give_item_result(nullptr);
+        if(result==VICTORY_GAME_PENDING) return;
+        supply_sdk_pending=false;
+        if(result==VICTORY_GAME_OK) {
+            supply_submitted=true;
+            supply_check_timer=1.5f;
+            set_status(VICTORY_MENU_INFO,"%s envantere ekleniyor...",label);
+            return;
+        }
+        inventory_control(4,0);
+        set_status(VICTORY_MENU_BAD,"%s envantere eklenemedi",label);
+    } else if(supply_submitted) {
+        if(supply_check_timer>0.0f) {
+            const int current=inventory_control(4,supply_type);
+            if(supply_before_count<0 && current>=0) supply_before_count=current;
+            if(supply_before_count>=0 && current>supply_before_count) {
+                inventory_control(4,0);
+                set_status(VICTORY_MENU_GOOD,"%s envantere eklendi (+1)",label);
+                pending_supply=nullptr;
+                return;
+            }
+            supply_check_timer-=delta;
+            if(supply_check_timer>0.0f) return;
+            inventory_control(4,0);
+            set_status(supply_before_count<0 ? VICTORY_MENU_GOOD : VICTORY_MENU_INFO,
+                supply_before_count<0 ? "%s envantere eklendi (+1)" : "%s: verme isteği işlendi, miktar artışı doğrulanamadı",label);
+            pending_supply=nullptr;
+            return;
+        }
         const int result=inventory_control(2);
         if (!result)return;
         set_status(result>0 ? VICTORY_MENU_GOOD : VICTORY_MENU_INFO,
@@ -827,10 +864,22 @@ void update_supply() {
             ++supply_query;
             return;
         }
-        if(result==VICTORY_GAME_OK && inventory_control(1,type)) {
-            supply_submitted=true;
-            set_status(VICTORY_MENU_INFO,"%s envantere ekleniyor...",label);
-            return;
+        if(result==VICTORY_GAME_OK) {
+            if(VICTORY_GAME_API_HAS(game,give_item) && game->give_item && game->give_item_result) {
+                supply_type=type;
+                supply_before_count=inventory_control(4,type);
+                if(game->give_item(type,1)==VICTORY_GAME_PENDING) {
+                    supply_sdk_pending=true;
+                    set_status(VICTORY_MENU_INFO,"%s envantere ekleniyor...",label);
+                    return;
+                }
+                inventory_control(4,0);
+            }
+            if(inventory_control(1,type)) {
+                supply_submitted=true;
+                set_status(VICTORY_MENU_INFO,"%s envantere ekleniyor...",label);
+                return;
+            }
         }
         set_status(VICTORY_MENU_INFO,result==VICTORY_GAME_INVALID_ARGUMENT ?
             "%s bu adla katalogda bulunamadı" : "%s: karakter veya katalog hazır değil",label);
@@ -1457,7 +1506,7 @@ void VICTORY_MOD_CALL on_frame(const victory_mod_frame* frame) {
     update_wanted_reset();
     update_weapon_give(delta);
     update_waypoint_teleport(delta);
-    update_supply();
+    update_supply(delta);
     update_spawn();
     if (!world_hour_read) { // start the Set time row at the game's own hour
         uint32_t hour = 0;

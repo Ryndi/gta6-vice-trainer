@@ -293,6 +293,8 @@ const victory_game_api game_api = {
     api_item_info,
     api_add_bank,
     api_add_stash,
+    api_give_item,
+    api_give_item_result,
 };
 
 } // namespace

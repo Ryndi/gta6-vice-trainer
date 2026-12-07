@@ -206,6 +206,9 @@ typedef struct victory_game_api {
     victory_game_result(VICTORY_MOD_CALL* item_info)(uint32_t index, victory_weapon_info* out);
     victory_game_result(VICTORY_MOD_CALL* add_bank)(int64_t amount, int64_t* before, int64_t* after);
     victory_game_result(VICTORY_MOD_CALL* add_stash)(int64_t amount, int64_t* before, int64_t* after);
+    /* Grant a non-weapon inventory item by type hash on the title's next update. */
+    victory_game_result(VICTORY_MOD_CALL* give_item)(uint32_t type, uint32_t count);
+    victory_game_result(VICTORY_MOD_CALL* give_item_result)(uint32_t* type);
 } victory_game_api;
 
 /* 1 when the host's game API is new enough to have this member (members are added at the end). */

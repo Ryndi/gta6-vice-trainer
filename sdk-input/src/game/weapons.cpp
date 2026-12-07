@@ -71,9 +71,17 @@ using give_loadout_fn = uintptr_t(__fastcall*)(uint32_t* out, uintptr_t entity, 
     uint8_t flag5, uint8_t flag6, void* callback7, void* callback8, void* callback9);
 using get_inventory_fn = uintptr_t(__fastcall*)(uint32_t entity_id);
 using add_weapon_fn = void(__fastcall*)(uintptr_t inventory_query, uint32_t* transaction, const void* request, void* callback);
+using player_inventory_fn = void*(__fastcall*)();
+using submit_reward_fn = void(__fastcall*)(void* owner, uint32_t* transaction, const void* request, uint8_t mode);
 using loadout_gate_fn = uint8_t(__fastcall*)(uintptr_t owner);
 using loadout_lookup_fn = uintptr_t(__fastcall*)(uint32_t id);
 using text_find_fn = uintptr_t(__fastcall*)(uint64_t* context, uint32_t hash, void* out);
+
+constexpr uintptr_t player_inventory_rva = 0x02EDE700;
+constexpr uintptr_t submit_reward_rva = 0x01BDFAB0;
+constexpr uintptr_t reward_request_vtable_rva = 0x0670ED20;
+constexpr uint32_t reward_grant_type = 0xBC9403C8;
+constexpr uint32_t reward_grant_reason = 0xE9458527;
 
 struct catalog_weapon {
     uint32_t type;
@@ -92,6 +100,10 @@ std::atomic<uint32_t> give_request{0}; // catalog index + 1 to give on the next 
 std::atomic<uint32_t> give_rounds{0};
 std::atomic<int> give_result{VICTORY_GAME_IDLE};
 std::atomic<uint32_t> give_result_type{0};
+std::atomic<uint32_t> item_give_request{0};
+std::atomic<uint32_t> item_give_count{1};
+std::atomic<int> item_give_result{VICTORY_GAME_IDLE};
+std::atomic<uint32_t> item_give_result_type{0};
 loadout_gate_fn original_loadout_gate = nullptr;
 loadout_lookup_fn original_loadout_lookup = nullptr;
 thread_local bool giving_weapon = false;
@@ -422,6 +434,52 @@ void weapons_frame(float delta) {
 
 // Title thread: the give asked for from a mod runs on the very next frame.
 void weapons_title_tick() {
+    if (const uint32_t item_type = item_give_request.exchange(0, std::memory_order_acq_rel); item_type != 0) {
+        const uint32_t count = item_give_count.load(std::memory_order_relaxed);
+        victory_game_result res = VICTORY_GAME_UNAVAILABLE;
+        uint32_t invalid = 0;
+        if (!local_player_entity()) {
+            res = VICTORY_GAME_NO_PLAYER;
+        } else if (read(image_base + invalid_transaction_rva, &invalid)) {
+            struct item_reward {
+                uint32_t hash;
+                float amount;
+                uint32_t flags;
+            };
+            struct reward_request {
+                uintptr_t vtable;
+                uint64_t context;
+                uint32_t type;
+                uint32_t flags;
+                uint32_t reason;
+                uint32_t reserved;
+                uint32_t capacity;
+                uint32_t count;
+                item_reward* rewards;
+                uint32_t extra_capacity;
+                uint32_t extra_count;
+                void* extra;
+            };
+            static_assert(sizeof(item_reward) == 12);
+            static_assert(sizeof(reward_request) == 0x40);
+            __try {
+                void* owner = title_function<player_inventory_fn>(player_inventory_rva)();
+                if (!owner) {
+                    res = VICTORY_GAME_NOT_READY;
+                } else {
+                    item_reward reward{item_type, static_cast<float>(count ? count : 1u), 0};
+                    reward_request req{image_base + reward_request_vtable_rva, 0, reward_grant_type, 0,
+                        reward_grant_reason, 0, 1, 1, &reward, 0, 0, nullptr};
+                    uint32_t transaction = invalid;
+                    title_function<submit_reward_fn>(submit_reward_rva)(owner, &transaction, &req, 2);
+                    res = (transaction != invalid && transaction != 0) ? VICTORY_GAME_OK : VICTORY_GAME_REFUSED;
+                }
+            } __except (EXCEPTION_EXECUTE_HANDLER) {
+                res = VICTORY_GAME_FAULT;
+            }
+        }
+        item_give_result.store(res, std::memory_order_release);
+    }
     const uint32_t request = give_request.exchange(0, std::memory_order_acq_rel);
     if (request == 0) {
         return;
@@ -526,6 +584,27 @@ victory_game_result VICTORY_MOD_CALL api_item_info(uint32_t index, victory_weapo
     out->type = item_catalog[index].type;
     std::memcpy(out->name, item_catalog[index].name, sizeof(out->name));
     return VICTORY_GAME_OK;
+}
+
+victory_game_result VICTORY_MOD_CALL api_give_item(uint32_t type, uint32_t count) {
+    if (!is_available(VICTORY_GAME_FEATURE_WEAPONS)) {
+        return VICTORY_GAME_UNAVAILABLE;
+    }
+    if (!type || !count) {
+        return VICTORY_GAME_INVALID_ARGUMENT;
+    }
+    item_give_result_type.store(type, std::memory_order_relaxed);
+    item_give_count.store(count, std::memory_order_relaxed);
+    item_give_result.store(VICTORY_GAME_PENDING, std::memory_order_release);
+    item_give_request.store(type, std::memory_order_release);
+    return VICTORY_GAME_PENDING;
+}
+
+victory_game_result VICTORY_MOD_CALL api_give_item_result(uint32_t* type) {
+    if (type) {
+        *type = item_give_result_type.load(std::memory_order_relaxed);
+    }
+    return static_cast<victory_game_result>(item_give_result.load(std::memory_order_acquire));
 }
 
 int VICTORY_MOD_CALL api_weapon_equipped(uint32_t type) {

@@ -18,8 +18,8 @@ std::atomic<bool> healthAvailable{false}, staminaAvailable{false};
 #include "restore_stamina.inc"
 
 namespace {
-std::atomic<uint32_t> hand_request{}, item_request{};
-std::atomic<int> item_result{};
+std::atomic<uint32_t> hand_request{}, item_request{}, item_watch_type{};
+std::atomic<int> item_result{}, item_watch_count{-1};
 std::atomic<ULONGLONG> item_deadline{}, hand_deadline{};
 std::atomic<uint32_t> equipped_query{};
 }
@@ -30,6 +30,15 @@ extern "C" __declspec(dllexport) int inventoryControl(int action, uint32_t type)
     }
     if (action==3) {
         return ready && type && equipped_query.load()==type ? 1 : 0;
+    }
+    if (action==4) {
+        if (!ready || !type) {
+            item_watch_type.store(0);
+            item_watch_count.store(-1);
+            return -1;
+        }
+        if (item_watch_type.exchange(type)!=type) item_watch_count.store(-1);
+        return item_watch_count.load();
     }
     if (!ready || !type || (action!=0 && action!=1)) return 0;
     if (action==0) {
@@ -139,6 +148,18 @@ void runVitals() {
                 nativeFailureCount()!=before) current=0;
         }
         equipped_query=current;
+        if (auto watch_type=item_watch_type.load()) {
+            int count=-1;
+            if (ped.valid() && nativeExists(0x5C09919CEC2DCB5Dull) && nativeExists(0x0368842118780FA2ull)) {
+                const auto before=nativeFailureCount();
+                const int inv_id=INVENTORY::_INVENTORY_GET_INVENTORY_ID_FROM_PED(ped);
+                if (inv_id!=0 && nativeFailureCount()==before) {
+                    const int qty=INVENTORY::_INVENTORY_GET_INVENTORY_ITEM_COUNT_WITH_ITEMID(inv_id,watch_type,FALSE);
+                    if (qty>=0 && nativeFailureCount()==before) count=qty;
+                }
+            }
+            item_watch_count.store(count);
+        }
         if (auto type=item_request.exchange(0)) {
             bool increased=false;
             if (GetTickCount64()<=item_deadline && ped.valid() && nativeExists(0xAA86B93EC62DDFCEull) && nativeExists(0xEE189281A02E1E0Full)) {
