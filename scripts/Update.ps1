@@ -160,7 +160,8 @@ try {
     if (-not $InstalledVersion) {
         $InstalledVersion = (Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot 'VERSION.txt')).Trim()
     }
-    $previousVersion = ([version]$InstalledVersion).ToString()
+    $runningVersion = [version]$InstalledVersion
+    $previousVersion = $runningVersion.ToString()
     if ($Mode -eq 'Check') {
         if ($version -gt [version]$InstalledVersion) {
             Write-UpdateEvent available $previousVersion $nextVersion
@@ -171,21 +172,38 @@ try {
         }
         return
     }
-    if ($HostProcessId -gt 0 -and $version -le [version]$InstalledVersion) {
-        Write-UpdateEvent current $previousVersion $nextVersion
-        return
-    }
-
+    $marker = 'gta6-mod-sdk/trainer-version.txt'
     $candidates = @((Join-Path $env:LOCALAPPDATA 'darner/mods'),(Join-Path $env:LOCALAPPDATA 'JustCity/mods'))
     if ($LarpMods) { $candidates += $LarpMods }
-    $roots = @($candidates | Where-Object { Test-Path -LiteralPath (Join-Path $_ 'gta6-mod-sdk.dll') -PathType Leaf } |
-        ForEach-Object { (Resolve-Path -LiteralPath $_).Path } | Select-Object -Unique)
-    if (-not $roots.Count) { throw 'No recognized trainer installation was found. For LARP supply -LarpMods.' }
-    foreach ($root in $roots) {
-        $marker = Join-Path $root 'gta6-mod-sdk/trainer-version.txt'
-        if ((Test-Path -LiteralPath $marker) -and [version](Get-Content -Raw -LiteralPath $marker).Trim() -gt $version) {
-            throw 'Downgrades require restoring a local backup.'
+    $hostRoot = if ($HostProcessId -gt 0 -and $LarpMods -and (Test-Path -LiteralPath $LarpMods -PathType Container)) {
+        (Resolve-Path -LiteralPath $LarpMods).Path
+    }
+    $roots = @($candidates | Where-Object {
+        (Test-Path -LiteralPath (Join-Path $_ 'gta6-mod-sdk.dll') -PathType Leaf) -and
+        (Test-Path -LiteralPath (Join-Path $_ 'gta6-mod-sdk/GTA6ViceTrainer.dll') -PathType Leaf) -and
+        (Test-Path -LiteralPath (Join-Path $_ $marker) -PathType Leaf)
+    } | ForEach-Object { (Resolve-Path -LiteralPath $_).Path } | Sort-Object -Unique)
+    $installations = @(foreach ($root in $roots) {
+        try {
+            $old = ([string](Get-Content -Raw -LiteralPath (Join-Path $root $marker))).Trim()
+        } catch {
+            Write-Warning "Could not read the trainer version in $root"
+            continue
         }
+        $installed = $null
+        if ($old -match '^\d+\.\d+\.\d+$' -and [version]::TryParse($old,[ref]$installed)) {
+            if ($root -eq $hostRoot -and $runningVersion -gt $installed) { $installed = $runningVersion }
+            @{ root=$root; version=$installed }
+        }
+    })
+    if (-not $installations.Count) { throw 'No recognized trainer installation was found. For LARP supply -LarpMods.' }
+    $targets = @($installations | Where-Object {
+        $_.version -lt $version -or ($HostProcessId -eq 0 -and $_.version -eq $version)
+    })
+    if (-not $targets.Count) {
+        Write-UpdateEvent current $previousVersion $nextVersion
+        Write-Output "No installed trainer is older than the latest verified release: $version."
+        return
     }
     $package = Join-Path $scratch 'release.zip'
     Write-UpdateEvent downloading $previousVersion $nextVersion
@@ -210,7 +228,6 @@ try {
             if (-not $hash -or (Get-Sha256 $target) -cne $hash.Value) { throw "Invalid file digest: $name" }
         }
     } finally { $zip.Dispose() }
-    $marker = 'gta6-mod-sdk/trainer-version.txt'
     $history = 'gta6-mod-sdk/update-history.txt'
     Set-Content -LiteralPath (Join-Path $scratch $marker) -Encoding ascii -Value $version
     Write-UpdateEvent downloaded $previousVersion $nextVersion
@@ -218,13 +235,10 @@ try {
     $backup = Join-Path $BackupRoot ("GTA6ViceTrainer-before-" + (Get-Date -Format 'yyyy-MM-dd_HH-mm-ss_fff'))
     New-Item -ItemType Directory -Path $backup -Force | Out-Null
     $record = @{ backup=$backup; files=@() }
-    foreach ($root in $roots) {
+    foreach ($installation in $targets) {
+        $root = $installation.root
         $operations = $assets + $marker + 'gta6-mod-sdk/CheatMenuMod.dll'
-        $priorMarker = Join-Path $root $marker
-        if (Test-Path -LiteralPath $priorMarker -PathType Leaf) {
-            $old = (Get-Content -Raw -LiteralPath $priorMarker).Trim()
-            if ($old -match '^\d+\.\d+\.\d+$' -and ([version]$old -lt $version)) { $operations += $history }
-        }
+        if ($installation.version -lt $version) { $operations += $history }
         foreach ($name in $operations) {
             $target = Join-Path $root $name
             $backupName = "$($record.files.Count).bak"
@@ -233,7 +247,7 @@ try {
             $row = @{ root=$root; path=$name; backup=$backupName; had_file=$exists }
             if ($name -eq $history) {
                 $row.source = "$backupName.history"
-                Set-Content -LiteralPath (Join-Path $scratch $row.source) -Encoding ascii -Value "installed|$old|$version"
+                Set-Content -LiteralPath (Join-Path $scratch $row.source) -Encoding ascii -Value "installed|$($installation.version)|$version"
             }
             $record.files += $row
         }

@@ -15,6 +15,9 @@ uint64_t maxStamina=0x42c80000,currentStamina=0x41000000;
 bool awake=false;
 Entity occupied{1,0};
 Entity rayTarget{2,0}, alarmWrite{}, seatWrite{}, trackerWrite{};
+Entity driver{1,0}, nitroWrite{};
+bool ignoreSeatWrites=false;
+int nitroFills=0, vitalWrites=0, failedVital=-1;
 bool alarmActive=true;
 int rayState=2;
 bool missNextRay=false, currentRayMisses=false;
@@ -52,7 +55,16 @@ VH_API uint64_t* nativeCall(){
     case 0xBADBA0A62170658Bull: cells[0]=alarmActive; break;
     case 0x61E3F9C208A4F29Dull:
         seatWrite={args[2],args[3]};
-        if (!ignoreWrites) occupied=seatWrite;
+        if (!ignoreWrites && !ignoreSeatWrites) {occupied=seatWrite;driver={args[0],args[1]};}
+        break;
+    case 0x8F49AC9944BF22DDull:
+        cells[0]=Entity{args[0],args[1]}==occupied ? driver.a : 0;
+        break;
+    case 0x355B131B1FAD3E4Eull:
+        cells[0]=entityAvailable && (Entity{args[0],args[1]}!=occupied || !driver.valid());
+        break;
+    case 0xF8608BD96BB7A1E7ull:
+        nitroWrite={args[0],args[1]}; ++nitroFills;
         break;
     case 0xBAF45734DD937C4Eull: trackerWrite={args[0],args[1]}; break;
     case 0x81CC3E91BDEEC47Aull: case 0xBC4DDF7E6F240053ull: cells[0]=0x447a0000;break;
@@ -77,7 +89,9 @@ VH_API uint64_t* nativeCall(){
     case 0xF6740262543ACD06ull: cells[0]=stars;break;
     case 0x01F6A4A5A6E8B0E5ull: if(!ignoreWrites)weather=args[0];break;
     case 0x09D5557CAEFDE2C9ull: cells[0]=weather;break;
-    case 0x9B2B5774602469A3ull: case 0x8A0D044446E8FB87ull: cells[0]=0x42c80000;break;
+    case 0x9B2B5774602469A3ull: cells[0]=0x42c80000;break;
+    case 0x8A0D044446E8FB87ull: cells[0]=int(args[2])==failedVital ? 0 : 0x42c80000;break;
+    case 0xC3357AF4A6E5DEC9ull: ++vitalWrites;break;
     }
     return cells;
 }
@@ -197,6 +211,34 @@ int main(){
     check(run(Doors,3,2)==Doors+1 && vehicle_access::unlockWrite==chosen,Doors,3);
     check(run(RemoveTracker,0,2)==RemoveTracker+1 && trackerWrite==chosen,RemoveTracker,0);
     check(run(Nearest,0,3)==Nearest+1 && seatWrite==chosen,Nearest,0);
+    driver={};
+    ignoreSeatWrites=true;
+    check(run(Nearest,0,3)==0,Nearest,1);
+    testMillis+=1600;
+    extension::tick(player);
+    check(extraControl(2,0,0)==-7,Nearest,1);
+    ignoreSeatWrites=false;
+    check(run(Nearest,0,3)==Nearest+1 && driver==player,Nearest,1);
+    occupied={1,0};
+    check(run(Nitro,1,1)==Nitro+1 && nitroWrite==chosen,Nitro,1);
+    const int fills=nitroFills;
+    testMillis+=600;
+    extension::tick(player);
+    check(nitroFills==fills+1 && nitroWrite==chosen,Nitro,2);
+    ++vehicle_access::targetGeneration;
+    check(run(Nitro,0,1)==Nitro+1 && extraControl(1,Nitro,0)==0,Nitro,0);
+    --vehicle_access::targetGeneration;
+    check(run(Nitro,1,1)==Nitro+1,Nitro,3);
+    const int beforeLoss=nitroFills;
+    ++vehicle_access::targetGeneration;
+    testMillis+=600;
+    extension::tick(player);
+    check(extraControl(1,Nitro,0)==0 && nitroFills==beforeLoss,Nitro,3);
+    --vehicle_access::targetGeneration;
+    failedVital=1;
+    vitalWrites=0;
+    check(run(AllVitals,0,1)==partial_vitals && vitalWrites==6,AllVitals,4);
+    failedVital=-1;
     occupied={1,0};
     seatWrite={};
     check(run(Nearest,0,1)==0,Nearest,0);

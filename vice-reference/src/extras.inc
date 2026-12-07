@@ -40,6 +40,7 @@ std::atomic<int> activeOptions[Count]{};
 bool lastJump = false;
 Ped lastPed{};
 Ped runOwner{};
+vehicle_target::Target nitroTarget{};
 std::atomic<bool> releaseRun{false};
 
 void releaseRunOverride() {
@@ -141,7 +142,7 @@ int checkEffect(Ped p) {
         case Stop: matched=ENTITY::GET_ENTITY_SPEED(c.target)<1.f;break;
         case Boost: matched=ENTITY::GET_ENTITY_SPEED(c.target)>c.destination.x+3.f;break;
         case Nearest:
-            if (!vehicle_access_enabled) { matched=PED::GET_VEHICLE_PED_IS_USING(p,FALSE)==c.target; break; }
+            if (!vehicle_access_enabled) { matched=VEHICLE::GET_PED_IN_VEHICLE_SEAT(c.target,-1)==p; break; }
             [[fallthrough]];
         case Doors: {
             uint32_t handle=0;
@@ -150,14 +151,19 @@ int checkEffect(Ped p) {
             if (!vehicle_access::read_lock(c.target,lock)) return -6;
             if (!vehicle_access::unlocked(lock)) return elapsed>=2000 ? -13 : deferred;
             if (c.id==Doors) { matched=true; break; }
+            const auto before=nativeFailureCount();
+            const auto driver=VEHICLE::GET_PED_IN_VEHICLE_SEAT(c.target,-1);
+            if (nativeFailureCount()!=before) return -6;
+            if (driver==p) { matched=true; break; }
             if (!c.retried) {
-                if (!VEHICLE::IS_VEHICLE_SEAT_FREE(c.target,-1)) return -14;
+                if (driver.valid() || !VEHICLE::IS_VEHICLE_SEAT_FREE(c.target,-1)) return -14;
+                if (nativeFailureCount()!=before) return -6;
                 pending.retried=true;
                 pending.started=GetTickCount64();
                 PED::SET_PED_INTO_VEHICLE(p,c.target,-1);
                 return deferred;
             }
-            matched=PED::GET_VEHICLE_PED_IS_USING(p,FALSE)==c.target;
+            if (driver.valid()) return -14;
             break;
         }
         case RemoveTracker: {
@@ -191,6 +197,11 @@ int checkEffect(Ped p) {
 }
 // Negative results are shown in the menu. All game calls run on the script fiber.
 int apply(Id id,int opt,Ped p) {
+    if (id==Nitro && !opt) {
+        activeOptions[Nitro]=0;
+        nitroTarget={};
+        return int(id)+1;
+    }
     if (!p.valid()) return -1;
     const auto failuresBefore = nativeFailureCount();
     if ((id==ClearVehicleTarget || id==SelectVehicleTarget) && vehicle_target::auto_repair.vehicle.valid()) {
@@ -238,9 +249,12 @@ int apply(Id id,int opt,Ped p) {
         uint32_t handle=0;
         if (!vehicle_access::identity(v,handle)) return -6;
         if (id==Nearest) {
-            if (!nativeExists(0x61E3F9C208A4F29Dull)) return -6;
-            if (PED::GET_VEHICLE_PED_IS_USING(p,FALSE)==v) return int(id)+1;
-            if (!VEHICLE::IS_VEHICLE_SEAT_FREE(v,-1)) return -14;
+            if (!nativeExists(0x61E3F9C208A4F29Dull) || !nativeExists(0x8F49AC9944BF22DDull) ||
+                !nativeExists(0x355B131B1FAD3E4Eull)) return -6;
+            const auto driver=VEHICLE::GET_PED_IN_VEHICLE_SEAT(v,-1);
+            if (nativeFailureCount()!=failuresBefore) return -6;
+            if (driver==p) return int(id)+1;
+            if (driver.valid() || !VEHICLE::IS_VEHICLE_SEAT_FREE(v,-1)) return -14;
         }
         if (nativeFailureCount()!=failuresBefore || !vehicle_access::unlock(v)) return -6;
         observe_vehicle(v);
@@ -301,15 +315,21 @@ int apply(Id id,int opt,Ped p) {
         break;
     case Nitro:
         if (!nativeExists(0xF8D9720AB9633C40ull) || !nativeExists(0xF8608BD96BB7A1E7ull)) return -6;
-        if (opt) {
-            vh::invoke<void>(0xF8D9720AB9633C40ull, v, 0x587B20F4u);
-            vh::invoke<void>(0xF8608BD96BB7A1E7ull, v, 1.0f);
-        }
+        vh::invoke<void>(0xF8D9720AB9633C40ull, v, 0x587B20F4u);
+        vh::invoke<void>(0xF8608BD96BB7A1E7ull, v, 1.0f);
+        if (nativeFailureCount()!=failuresBefore) return -6;
+        nitroTarget=camera_targeted ? vehicle_target::selected : vehicle_target::Target{};
         break;
     case Nearest: {
-        if (camera_targeted) return -6;
+        if (camera_targeted || !nativeExists(0x8F49AC9944BF22DDull) ||
+            !nativeExists(0x355B131B1FAD3E4Eull) || !nativeExists(0x61E3F9C208A4F29Dull)) return -6;
         const auto nearby=VEHICLE::GET_CLOSEST_VEHICLE(ENTITY::GET_ENTITY_COORDS(p,FALSE),50.f,0,70);
         if (!nearby.valid()) return -5;
+        const auto driver=VEHICLE::GET_PED_IN_VEHICLE_SEAT(nearby,-1);
+        if (nativeFailureCount()!=failuresBefore) return -6;
+        if (driver==p) return int(id)+1;
+        if (driver.valid() || !VEHICLE::IS_VEHICLE_SEAT_FREE(nearby,-1)) return -14;
+        if (nativeFailureCount()!=failuresBefore) return -6;
         PED::SET_PED_INTO_VEHICLE(p,nearby,-1);
         return observeLater(id,opt,p,nearby);
     }
@@ -319,17 +339,21 @@ int apply(Id id,int opt,Ped p) {
     case Stars: PLAYER::CLEAR_PLAYER_WANTED_LEVEL(p); if(opt) PLAYER::VI_RAISE_PLAYER_WANTED_LEVEL(p,opt);
         return observeLater(id,opt,p);
     case AllVitals: {
-        int restored=0;
-        for(int i=0;i<6;++i){
-            float max=PED::VI_GET_PED_VITAL_MAX(p,i);
-            if(!(max>0.f) || !std::isfinite(max))continue;
+        if (!nativeExists(0x9B2B5774602469A3ull) || !nativeExists(0xC3357AF4A6E5DEC9ull) ||
+            !nativeExists(0x8A0D044446E8FB87ull)) return -6;
+        int restored=0, unverified=0;
+        for (int i=0; i<6; ++i) {
+            const auto before=nativeFailureCount();
+            const float max=PED::VI_GET_PED_VITAL_MAX(p,i);
+            if (nativeFailureCount()!=before) { ++unverified; continue; }
+            if (!(max>0.f) || !std::isfinite(max)) continue;
             PED::VI_SET_PED_VITAL(p,max,i);
-            float actual=PED::VI_GET_PED_VITAL(p,i);
-            if(!std::isfinite(actual) || actual<max*.99f)return -7;
-            ++restored;
+            const float actual=PED::VI_GET_PED_VITAL(p,i);
+            if (nativeFailureCount()==before && std::isfinite(actual) && actual>=max*.99f) ++restored;
+            else ++unverified;
         }
-        if(!restored)return -7;
-        break;
+        if (!restored) return -7;
+        return unverified ? partial_vitals : int(id)+1;
     }
     case Clock: {constexpr int hours[]={6,12,19,0}; CLOCK::SET_CLOCK_TIME(hours[opt],0,0,FALSE);break;}
     case ShiftClock: CLOCK::SET_CLOCK_TIME((CLOCK::GET_CLOCK_HOURS()+(opt?23:1))%24,CLOCK::GET_CLOCK_MINUTES(),0,FALSE);break;
@@ -377,9 +401,9 @@ void tick(Ped p) {
             auto before=nativeFailureCount();
             int result;
             if(GetTickCount64()-queued.queuedAt>=maxQueueAgeMs) result=-9;
-            else if(lastPed.valid() && p!=lastPed) result=-1;
+            else if(lastPed.valid() && p!=lastPed && queued.encoded!=Nitro*16) result=-1;
             else result=apply(Id(queued.encoded/16),queued.encoded%16,p);
-            if(nativeFailureCount()!=before){pending={};result=-6;}
+            if(nativeFailureCount()!=before && queued.encoded/16!=AllVitals){pending={};result=-6;}
             if(result!=deferred){
                 if (vehicle_target::explicit_selection && p.valid() &&
                     features[queued.encoded/16].page==extras::Vehicle)
@@ -394,6 +418,10 @@ void tick(Ped p) {
         last_target_refresh=now;
         if (vehicle_target::view_requested.exchange(false,std::memory_order_relaxed))
             vehicle_target::publish(p);
+    }
+    if (nitroTarget.vehicle.valid() && nitroTarget.owner!=p) {
+        activeOptions[Nitro]=0;
+        nitroTarget={};
     }
     if(!p.valid()) {lastPed={}; lastJump=false;return;}
     if(activeOptions[Jump]) {
@@ -432,7 +460,17 @@ void tick(Ped p) {
     static ULONGLONG lastNitro=0;
     if(activeOptions[Nitro] && GetTickCount64()-lastNitro>=500){
         lastNitro=GetTickCount64();
-        auto v=PED::GET_VEHICLE_PED_IS_USING(p,FALSE);
+        ::Vehicle v{};
+        if (nitroTarget.vehicle.valid()) {
+            if (!vehicle_target::within_reach(nitroTarget,p)) {
+                activeOptions[Nitro]=0;
+                nitroTarget={};
+                return;
+            }
+            v=nitroTarget.vehicle;
+        } else {
+            v=PED::GET_VEHICLE_PED_IS_USING(p,FALSE);
+        }
         if(v.valid() && nativeExists(0xF8608BD96BB7A1E7ull))
             vh::invoke<void>(0xF8608BD96BB7A1E7ull, v, 1.0f);
     }
@@ -448,6 +486,7 @@ extern "C" __declspec(dllexport) int extraControl(int operation,int id,int optio
     if(operation==3)return vehicle_target::view(id);
     if(id<0 || id>=Count)return 0;
     if(operation==1)return activeOptions[id];
-    if(operation!=0 || !ready.load() || option<0 || option>=(std::max)(1,features[id].count))return 0;
+    if(operation!=0 || (!ready.load() && !(id==Nitro && !option)) ||
+        option<0 || option>=(std::max)(1,features[id].count))return 0;
     return enqueueAction(id*16+option);
 }

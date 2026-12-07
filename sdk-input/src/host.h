@@ -19,6 +19,7 @@ bool install_hook(void* target, void* detour, void** original);
 // installs are still attributed to it. owner is the token given to menu::set_current.
 void enter_mod(void* owner);
 void leave_mod();
+void fault_mod(void* owner) noexcept;
 
 } // namespace host
 

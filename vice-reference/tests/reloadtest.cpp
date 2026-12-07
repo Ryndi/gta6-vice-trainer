@@ -17,8 +17,10 @@ int wmain(int argc, wchar_t** argv) {
     if (argc < 2) { fprintf(stderr, "usage: reloadtest <testplugin.asi>\n"); return 2; }
     wchar_t tmp[MAX_PATH];
     GetTempPathW(MAX_PATH, tmp);
-    g_dir = std::wstring(tmp) + L"vh-reloadtest-mods";
-    g_shadowRoot = std::wstring(tmp) + L"vh-reloadtest-copies";
+    const std::wstring prefix = std::wstring(tmp) + L"vh-reloadtest-" +
+        std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64());
+    g_dir = prefix + L"-mods";
+    g_shadowRoot = prefix + L"-copies";
     std::wstring original = g_dir + L"\\testplugin.asi";
     CreateDirectoryW(g_dir.c_str(), nullptr);
     expect(CopyFileW(argv[1], original.c_str(), FALSE) != 0, "plugin placed in the mods folder");

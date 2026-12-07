@@ -1,14 +1,49 @@
-param([string]$Directory = 'dist')
+param([string]$Directory)
 $ErrorActionPreference = 'Stop'
-$release = (Resolve-Path -LiteralPath $Directory).Path
 $fixture = Join-Path ([IO.Path]::GetTempPath()) ("trainer-test-" + [Guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $fixture | Out-Null
 $previousAppData = $env:LOCALAPPDATA
 $env:LOCALAPPDATA = $fixture
 $tamper = $false
 $global:ViceTrainerUpdateTestState = @{ running=$false; waited=$false; status=''; sdk='' }
-$manifest = Get-Content -Raw -LiteralPath (Join-Path $release 'manifest.json') | ConvertFrom-Json
-$global:ViceTrainerUpdateTestState.tag = "v$($manifest.version)"
+
+function New-SignedFixture([string]$Destination, [string]$PublicKey) {
+    Add-Type -AssemblyName System.IO.Compression
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $name = 'GTA6ViceTrainer-v1.2.3-win-x64.zip'
+    $archivePath = Join-Path $Destination $name
+    $files = @{}
+    $archive = [IO.Compression.ZipFile]::Open($archivePath,[IO.Compression.ZipArchiveMode]::Create)
+    try {
+        foreach ($path in @('gta6-mod-sdk.dll','PlayerVitals.dll','gta6-mod-sdk/GTA6ViceTrainer.dll',
+                'gta6-mod-sdk/menu_focus.exe','gta6-mod-sdk/updater/Update.ps1',
+                'gta6-mod-sdk/updater/ReleasePublicKey.xml','gta6-mod-sdk/updater/VERSION.txt')) {
+            $entryName = "mods/$path"
+            $content = [Text.Encoding]::UTF8.GetBytes("Fixture contents for $path")
+            $stream = $archive.CreateEntry($entryName).Open()
+            try { $stream.Write($content,0,$content.Length) } finally { $stream.Dispose() }
+            $sha = [Security.Cryptography.SHA256]::Create()
+            try { $files[$entryName] = [BitConverter]::ToString($sha.ComputeHash($content)).Replace('-','').ToLowerInvariant() }
+            finally { $sha.Dispose() }
+        }
+    } finally { $archive.Dispose() }
+    $manifestPath = Join-Path $Destination 'manifest.json'
+    @{
+        schema=1; version='1.2.3'; platform='windows-x64'; game_build=1794606036
+        archive=$name; size=(Get-Item -LiteralPath $archivePath).Length
+        sha256=(Get-FileHash -LiteralPath $archivePath).Hash.ToLowerInvariant()
+        url="https://github.com/Efeumut0/gta6-vice-trainer/releases/download/v1.2.3/$name"
+        files=$files
+    } | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $manifestPath -Encoding ascii
+    $rsa = [Security.Cryptography.RSACryptoServiceProvider]::new(2048)
+    try {
+        $rsa.PersistKeyInCsp = $false
+        Set-Content -LiteralPath $PublicKey -Encoding ascii -Value $rsa.ToXmlString($false)
+        $oid = [Security.Cryptography.CryptoConfig]::MapNameToOID('SHA256')
+        [IO.File]::WriteAllBytes((Join-Path $Destination 'manifest.sig'),
+            $rsa.SignData([IO.File]::ReadAllBytes($manifestPath),$oid))
+    } finally { $rsa.Dispose() }
+}
 function Invoke-RestMethod {
     param([switch]$UseBasicParsing,[int]$TimeoutSec,[uri]$Uri,[hashtable]$Headers)
     if ($Uri.Host -ne 'api.github.com' -or $Uri.AbsolutePath -notlike '*/releases/latest' -or $Headers['Cache-Control'] -ne 'no-cache') {
@@ -45,15 +80,24 @@ function Get-Process {
 }
 try {
     # Match the packaged layout without installing or touching any actual game paths.
-    foreach ($name in @('Update.ps1','ReleasePublicKey.xml')) {
-        Copy-Item -LiteralPath (Join-Path $PSScriptRoot $name) -Destination $fixture
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'Update.ps1') -Destination $fixture
+    if ($Directory) {
+        $release = (Resolve-Path -LiteralPath $Directory).Path
+        Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'ReleasePublicKey.xml') -Destination $fixture
+    } else {
+        $release = Join-Path $fixture 'release'
+        New-Item -ItemType Directory -Path $release | Out-Null
+        New-SignedFixture $release (Join-Path $fixture 'ReleasePublicKey.xml')
     }
+    $manifest = Get-Content -Raw -LiteralPath (Join-Path $release 'manifest.json') | ConvertFrom-Json
+    $global:ViceTrainerUpdateTestState.tag = "v$($manifest.version)"
     $update = Join-Path $fixture 'Update.ps1'
     $roots = @((Join-Path $fixture 'darner/mods'),(Join-Path $fixture 'JustCity/mods'),(Join-Path $fixture 'Larp/mods'))
     foreach ($root in $roots) {
         New-Item -ItemType Directory -Path (Join-Path $root 'gta6-mod-sdk') -Force | Out-Null
         Set-Content -LiteralPath (Join-Path $root 'gta6-mod-sdk.dll') -Value 'old SDK'
-        Set-Content -LiteralPath (Join-Path $root 'gta6-mod-sdk/CheatMenuMod.dll') -Value 'legacy trainer'
+        Set-Content -LiteralPath (Join-Path $root 'gta6-mod-sdk/GTA6ViceTrainer.dll') -Value 'old trainer'
+        Set-Content -LiteralPath (Join-Path $root 'gta6-mod-sdk/CheatMenuMod.dll') -Value 'legacy companion'
         Set-Content -LiteralPath (Join-Path $root 'gta6-mod-sdk/external-window.txt') -Value 'local preference'
         Set-Content -LiteralPath (Join-Path $root 'gta6-mod-sdk/trainer-version.txt') -Value '0.0.0'
     }
@@ -105,11 +149,56 @@ try {
         }
     }
     if (-not (Get-ChildItem -LiteralPath $backup -Recurse -Filter 'restore.json')) { throw 'Backup manifest missing' }
+
+    $sdkOnly = $roots[0]
+    $newer = $roots[1]
+    $older = $roots[2]
+    Remove-Item -LiteralPath (Join-Path $sdkOnly 'gta6-mod-sdk/GTA6ViceTrainer.dll'),
+        (Join-Path $sdkOnly 'gta6-mod-sdk/trainer-version.txt')
+    Set-Content -LiteralPath (Join-Path $sdkOnly 'gta6-mod-sdk.dll') -Value 'unrelated SDK'
+    Set-Content -LiteralPath (Join-Path $older 'gta6-mod-sdk/trainer-version.txt') -Value '0.0.0'
+    Set-Content -LiteralPath (Join-Path $older 'gta6-mod-sdk/GTA6ViceTrainer.dll') -Value 'old LARP'
+    & $update -Mode Install -HostProcessId 4242 -LarpMods $older -BackupRoot $backup -InstalledVersion '0.0.0'
+    if ((Get-Content -LiteralPath (Join-Path $sdkOnly 'gta6-mod-sdk.dll')) -ne 'unrelated SDK' -or
+            (Test-Path -LiteralPath (Join-Path $sdkOnly 'gta6-mod-sdk/GTA6ViceTrainer.dll'))) {
+        throw 'SDK-only profile was modified by an update from LARP'
+    }
+
+    Set-Content -LiteralPath (Join-Path $newer 'gta6-mod-sdk/trainer-version.txt') -Value '99.0.0'
+    Set-Content -LiteralPath (Join-Path $newer 'gta6-mod-sdk/GTA6ViceTrainer.dll') -Value 'newer trainer'
+    Set-Content -LiteralPath (Join-Path $older 'gta6-mod-sdk/trainer-version.txt') -Value '0.0.0'
+    Set-Content -LiteralPath (Join-Path $older 'gta6-mod-sdk/GTA6ViceTrainer.dll') -Value 'old LARP'
+    & $update -Mode Install -HostProcessId 4242 -LarpMods $older -BackupRoot $backup -InstalledVersion '0.0.0'
+    if ((Get-Content -LiteralPath (Join-Path $newer 'gta6-mod-sdk/GTA6ViceTrainer.dll')) -ne 'newer trainer' -or
+            ((Get-Content -LiteralPath (Join-Path $older 'gta6-mod-sdk/trainer-version.txt')) -ne $version)) {
+        throw 'A newer profile prevented an older trainer from updating independently'
+    }
+
+    # A current in-game caller must still discover an older installation in another launcher.
+    Set-Content -LiteralPath (Join-Path $sdkOnly 'gta6-mod-sdk/GTA6ViceTrainer.dll') -Value 'older Darner'
+    Set-Content -LiteralPath (Join-Path $sdkOnly 'gta6-mod-sdk/trainer-version.txt') -Value '0.0.0'
+    & $update -Mode Install -HostProcessId 4242 -LarpMods $older -BackupRoot $backup -InstalledVersion $version
+    if ((Get-Content -LiteralPath (Join-Path $sdkOnly 'gta6-mod-sdk/trainer-version.txt')) -ne $version) {
+        throw 'A current in-game caller concealed an older installation'
+    }
+
     $currentStatus = Join-Path $fixture 'current.txt'
     $global:ViceTrainerUpdateTestState.noDownload = $true
     & $update -Mode Install -WaitForExit -HostProcessId 4242 -LarpMods $roots[2] -InstalledVersion $version -StatusPath $currentStatus
     if ((Get-Content -LiteralPath $currentStatus) -ne "current|$version|$version") { throw 'Current version status is incorrect' }
-    Write-Output 'Updater passed signature, progress, running-game wait, current-version, history, migration and backup checks.'
+
+    $global:ViceTrainerUpdateTestState.noDownload = $false
+    $trainerPath = 'gta6-mod-sdk/GTA6ViceTrainer.dll'
+    Set-Content -LiteralPath (Join-Path $older $trainerPath) -Value 'needs repair'
+    $historyPath = Join-Path $older 'gta6-mod-sdk/update-history.txt'
+    Set-Content -LiteralPath $historyPath -Value 'previous version history'
+    & $update -Mode Install -LarpMods $older -BackupRoot $backup -InstalledVersion $version
+    if ((Get-FileHash -LiteralPath (Join-Path $older $trainerPath)).Hash.ToLowerInvariant() -ne $manifest.files."mods/$trainerPath" -or
+            (Get-Content -LiteralPath $historyPath) -ne 'previous version history' -or
+            (Get-Content -LiteralPath (Join-Path $newer $trainerPath)) -ne 'newer trainer') {
+        throw 'Explicit repair did not reinstall equal versions while preserving version history and newer profiles'
+    }
+    Write-Output 'Updater passed signature, progress, running-game wait, current-version, independent installations, history, migration and backup checks.'
 } finally {
     Remove-Variable -Scope Global ViceTrainerUpdateTestState
     $env:LOCALAPPDATA = $previousAppData

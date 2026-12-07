@@ -1,5 +1,6 @@
 // Binding to the title image, the local player, teleport, the world clock, and the API table.
 #include "game.h"
+#include "teleport_write.h"
 
 #include <cmath>
 #include <cstdarg>
@@ -189,16 +190,16 @@ victory_game_result VICTORY_MOD_CALL api_teleport_player(const victory_vec3* pos
     const auto distance_2d = [](float ax, float ay, float bx, float by) {
         return std::sqrt((ax - bx) * (ax - bx) + (ay - by) * (ay - by));
     };
-    if (distance_2d(entity_world.x, entity_world.y, controller_world.x, controller_world.y) > 1.0f ||
-        distance_2d(entity_world.x, entity_world.y, capsule[0], capsule[1]) > 1.0f) {
+    if (!(distance_2d(entity_world.x, entity_world.y, controller_world.x, controller_world.y) <= 1.0f &&
+          distance_2d(entity_world.x, entity_world.y, capsule[0], capsule[1]) <= 1.0f)) {
         return VICTORY_GAME_NOT_ON_FOOT;
     }
 
-    if (!std::isfinite(position->z)) {
+    if (!std::isfinite(position->x) || !std::isfinite(position->y) || !std::isfinite(position->z)) {
         return VICTORY_GAME_OUT_OF_WORLD;
     }
-    const long sector_x = std::lround(position->x / sector_size);
-    const long sector_y = std::lround(position->y / sector_size);
+    const float sector_x = std::round(position->x / sector_size);
+    const float sector_y = std::round(position->y / sector_size);
     if (sector_x < INT16_MIN || sector_x > INT16_MAX || sector_y < INT16_MIN || sector_y > INT16_MAX) {
         return VICTORY_GAME_OUT_OF_WORLD;
     }
@@ -210,11 +211,16 @@ victory_game_result VICTORY_MOD_CALL api_teleport_player(const victory_vec3* pos
         static_cast<int16_t>(sector_y),
     };
     const std::array<float, 3> capsule_target = {position->x, position->y, position->z + (capsule[2] - entity_world.z)};
-    if (!host::write_memory(entity + entity_position_offset, &row, sizeof(row)) ||
-        !host::write_memory(controller + controller_position_offset, &row, sizeof(row)) ||
-        !host::write_memory(controller + controller_capsule_offset, capsule_target.data(), sizeof(capsule_target))) {
+    if (!std::isfinite(capsule_target[2])) {
         return VICTORY_GAME_FAILED;
     }
+    const std::array<teleport::teleport_write, 3> steps = {{
+        {entity + entity_position_offset, &row, sizeof(row)},
+        {controller + controller_position_offset, &row, sizeof(row)},
+        {controller + controller_capsule_offset, capsule_target.data(), sizeof(capsule_target)},
+    }};
+    const auto result=teleport::write_teleport_positions(steps, host::read_memory, host::write_memory);
+    if (result!=VICTORY_GAME_OK) return result;
     log("teleport (%.2f, %.2f, %.2f) -> (%.2f, %.2f, %.2f)", entity_world.x, entity_world.y, entity_world.z,
         position->x, position->y, position->z);
     return VICTORY_GAME_OK;

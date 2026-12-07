@@ -100,8 +100,9 @@ public:
         if(manual) first_check_=GetTickCount64()+ms_until_next_ten_minutes();
         if(folder_.empty()) { if(manual) menu::show_update({"failed",{},{}},true); return; }
         if(process_) {
-            if(manual && !last_event_.phase.empty()) {
-                menu::show_update(last_event_,true);
+            if(manual) {
+                manual_=true;
+                if(!last_event_.phase.empty()) menu::show_update(last_event_,true);
             }
             return;
         }

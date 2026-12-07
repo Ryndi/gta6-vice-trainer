@@ -381,7 +381,22 @@ void onTick() {
     g_lastFrame = frame;
     g_tickThread = GetCurrentThreadId();
     report(GetTickCount64());
+#ifdef VICEHOOK_STANDALONE
+    overlayBeginFrame();
+    pollKeyboard();
+#endif
     runScripts();
+#ifdef VICEHOOK_STANDALONE
+    if (g_reload.exchange(false)) {
+        // Discard draw input from the old generation before presenting again.
+        overlayBeginFrame();
+        reloadPlugins();
+    }
+    traceTick();
+    overlayToasts();
+    overlayEndFrame();
+    inputEndFrame();
+#endif
     g_tickThread = 0;
 }
 
@@ -591,13 +606,32 @@ DWORD WINAPI start(void*) {
     MH_STATUS st = MH_Initialize();
     if (st != MH_OK) { vhLog("MinHook did not start (%s): ViceHook stays off", MH_StatusToString(st)); return 0; }
     st = MH_CreateHook(target, reinterpret_cast<void*>(&hkPlayerPedId), reinterpret_cast<void**>(&g_origPlayerPedId));
-    if (st == MH_OK) st = MH_EnableHook(target);
     if (st != MH_OK) { vhLog("hooking the tick failed (%s): ViceHook stays off", MH_StatusToString(st)); return 0; }
     ped->second = reinterpret_cast<void*>(g_origPlayerPedId);  // plugins' own calls skip the detour
+#ifdef VICEHOOK_STANDALONE
+    AddDllDirectory(g_dir.c_str());
+    g_shadowRoot = g_dir + L"\\.vicehook-copies";
+    hookModuleNames();
+    if (!g_shadowRoot.empty()) sweepShadows();
+    overlayStart();
+    consoleStart();
+    inputStart();
+    loadPlugins();
+#else
+    scriptRegister(g_self, runVitals);
+#endif
+    st = MH_EnableHook(target);
+    if (st != MH_OK) {
+        ped->second = target;
+        MH_RemoveHook(target);
+        vhLog("enabling the tick failed (%s): ViceHook stays off", MH_StatusToString(st));
+        return 0;
+    }
     vhLog("tick on PLAYER_PED_ID at game+0x%llX", static_cast<unsigned long long>(static_cast<uint8_t*>(target) - g_base));
 
-    scriptRegister(g_self, runVitals);
+#ifndef VICEHOOK_STANDALONE
     vhLog("Vitals ready for game script ticks");
+#endif
     return 0;
 }
 
@@ -720,7 +754,12 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, void*) {
     GetModuleFileNameW(inst, path, MAX_PATH);
     g_dir = path;
     g_dir.resize(g_dir.find_last_of(L"\\/"));
-    g_log = _wfsopen((g_dir + L"\\PlayerVitals.log").c_str(), L"w", _SH_DENYNO);  // readable while the game runs
+#ifdef VICEHOOK_STANDALONE
+    const wchar_t* logName = L"\\ViceHook.log";
+#else
+    const wchar_t* logName = L"\\PlayerVitals.log";
+#endif
+    g_log = _wfsopen((g_dir + logName).c_str(), L"w", _SH_DENYNO);
     vhLog("ViceHook %d.%d.%d", kHookVersion >> 16, (kHookVersion >> 8) & 0xFF, kHookVersion & 0xFF);
     if (HANDLE t = CreateThread(nullptr, 0, start, nullptr, 0, nullptr)) CloseHandle(t);
     return TRUE;

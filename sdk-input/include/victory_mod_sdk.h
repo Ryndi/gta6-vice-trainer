@@ -69,7 +69,8 @@ typedef enum victory_game_result {
     VICTORY_GAME_OUT_OF_WORLD = 12,
     VICTORY_GAME_NO_CASH_ITEM = 13,    /* the player holds no cash item (cash is $0) */
     VICTORY_GAME_AT_LIMIT = 14,
-    VICTORY_GAME_NO_SPACE = 15         /* the spot is taken */
+    VICTORY_GAME_NO_SPACE = 15,        /* the spot is taken */
+    VICTORY_GAME_PARTIAL = 16          /* a teleport write failed and rollback could not be confirmed */
 } victory_game_result;
 
 typedef enum victory_game_feature {
@@ -178,7 +179,8 @@ typedef struct victory_game_api {
     int(VICTORY_MOD_CALL* weapon_equipped)(uint32_t type);
 
     /* Vehicles (experimental; unavailable while spawning is being fixed). Only the models the
-     * title recently placed as parked cars can be spawned. spawn_vehicle queues like give_weapon. */
+     * title recently placed as parked cars can be spawned. Poll spawn_vehicle_result to take the
+     * terminal result before submitting another spawn. */
     uint32_t(VICTORY_MOD_CALL* vehicle_model_count)(void);
     victory_game_result(VICTORY_MOD_CALL* vehicle_model_info)(uint32_t index, victory_vehicle_model* out);
     victory_game_result(VICTORY_MOD_CALL* spawn_vehicle)(uint32_t model_id);
@@ -278,7 +280,8 @@ typedef struct victory_mod_host_api {
     /* Pattern bytes are compared where mask contains 'x'; '?' is a wildcard. */
     uintptr_t(VICTORY_MOD_CALL* scan_title)(const uint8_t* pattern, const char* mask);
 
-    /* Creates and enables an in-process MinHook detour. */
+    /* Creates and enables a detour from a host-dispatched mod callback.
+     * A mod that installs a detour is replaced on game restart. */
     int(VICTORY_MOD_CALL* install_hook)(void* target, void* detour, void** original);
 
     /* Copies memory only when the complete source range is readable. */
@@ -316,6 +319,8 @@ typedef struct victory_mod_descriptor {
     const char* version;
     void(VICTORY_MOD_CALL* on_load)(const victory_mod_host_api* host);
     void(VICTORY_MOD_CALL* on_frame)(const victory_mod_frame* frame);
+    /* Stop all work belonging to this module before returning. The host
+     * retains the loaded image when no unload callback is provided. */
     void(VICTORY_MOD_CALL* on_unload)(void);
 } victory_mod_descriptor;
 

@@ -30,6 +30,12 @@ jobs:
       - name: Build and test
         shell: pwsh
         run: ./scripts/build.ps1
+      - name: Test the updater with an ephemeral signing key
+        shell: powershell
+        run: ./scripts/test-update.ps1
+      - name: Test release recovery locally
+        shell: pwsh
+        run: ./scripts/test-release.ps1
 
   release:
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
@@ -46,30 +52,34 @@ jobs:
           persist-credentials: ${{ !inputs.preview_only }}
       - name: Select release version
         shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          $version = python ./scripts/next-version.py
+          Copy-Item -LiteralPath ./scripts/release.ps1 -Destination "$env:RUNNER_TEMP/release.ps1"
+          git fetch origin refs/heads/main:refs/remotes/origin/main --tags
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          Set-Content -Path VERSION.txt -Value $version -Encoding ascii
-          $tag = "v$version"
-          if ($tag -notmatch '^v[0-9]+\.[0-9]+\.[0-9]+$') { throw 'Expected a vMAJOR.MINOR.PATCH tag' }
-          "TRAINER_TAG=$tag" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
-          Write-Host "Release version: $tag"
+          $release = & "$env:RUNNER_TEMP/release.ps1" -Action Select -Repository $env:GITHUB_REPOSITORY -DispatchCommit $env:GITHUB_SHA
+          "TRAINER_TAG=$($release.Tag)", "RELEASE_MODE=$($release.Mode)" |
+            Out-File $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Host "Release $($release.Tag) ($($release.Mode))"
       - name: Build, test and package
+        if: ${{ env.RELEASE_MODE != 'complete' }}
         shell: pwsh
         run: |
           ./scripts/build.ps1
           python ./scripts/package.py $env:TRAINER_TAG --repository $env:GITHUB_REPOSITORY
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Sign and verify the release manifest
+        if: ${{ env.RELEASE_MODE != 'complete' }}
         shell: pwsh
         env:
           TRAINER_RELEASE_KEY: ${{ secrets.TRAINER_RELEASE_KEY }}
         run: |
           ./scripts/sign.ps1
           ./scripts/verify-release.ps1
-          ./scripts/test-update.ps1
+          ./scripts/test-update.ps1 -Directory dist
       - name: Commit and tag the verified bump
-        if: ${{ !inputs.preview_only }}
+        if: ${{ !inputs.preview_only && env.RELEASE_MODE == 'new' }}
         shell: pwsh
         run: |
           git config user.name 'github-actions[bot]'
@@ -82,18 +92,10 @@ jobs:
           git push --atomic origin HEAD:refs/heads/main "refs/tags/$env:TRAINER_TAG"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Publish release ZIP and manifest
-        if: ${{ !inputs.preview_only }}
+        if: ${{ !inputs.preview_only && env.RELEASE_MODE != 'complete' }}
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_NOTES: ${{ inputs.release_notes }}
         run: |
-          $tag = $env:TRAINER_TAG
-          if ($env:RELEASE_NOTES) {
-            Set-Content -LiteralPath 'dist/publish-notes.txt' -Value $env:RELEASE_NOTES -Encoding utf8
-            $notes = @('--notes-file', 'dist/publish-notes.txt')
-          } else {
-            $notes = @('--generate-notes')
-          }
-          gh release create $tag "dist/GTA6ViceTrainer-$tag-win-x64.zip" dist/manifest.json dist/manifest.sig --verify-tag --title "GTA 6 Vice Trainer $tag" @notes
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & "$env:RUNNER_TEMP/release.ps1" -Action Publish -Repository $env:GITHUB_REPOSITORY -Tag $env:TRAINER_TAG -Notes $env:RELEASE_NOTES

@@ -1,6 +1,6 @@
 #include "menu.cpp"
 #include <cstdlib>
-namespace host {void enter_mod(void*){} void leave_mod(){} void log(victory_mod_log_level,const char*){}}
+namespace host {void enter_mod(void*){} void leave_mod(){} void fault_mod(void*) noexcept {} void log(victory_mod_log_level,const char*){}}
 static float w,h;
 static bool selectedVisible=false;
 static bool capture=false;
@@ -31,15 +31,15 @@ static void interactions() {
     f.key_down=[](uint32_t k){return int(k==heldKey);};
     menu::open=true;menu::selected=0;capture=false;
     auto tick=[&]{menu::frame(&f);pressedKey=0;menu::pointer_input(-1,-1,false,0);};
-    auto hit=[&](menu::Hit::Kind kind,int arg,int item) {
+    auto hit=[&](menu::Hit::Kind kind,int arg,int item, int wheel=0) {
         for(const auto& t:menu::targets)if(t.kind==kind && t.argument==arg && int(t.item)==item) {
-            menu::pointer_input(t.x+2,t.y+2,true,0);return;
+            menu::pointer_input(t.x+2,t.y+2,true,wheel);return;
         }
         std::exit(9);
     };
     tick();hit(menu::Hit::Tab,4,0);tick();if(activeTab!=4)std::exit(10);
     pressedKey=VK_RIGHT;tick();if(activeTab!=0)std::exit(11);
-    hit(menu::Hit::Activate,0,1);tick();if(activations!=1 || menu::selected!=1)std::exit(12);
+    hit(menu::Hit::Activate,0,1,-1);tick();if(activations!=1 || menu::selected!=1)std::exit(12);
     hit(menu::Hit::Adjust,1,1);tick();if(change!=1 || activations!=1)std::exit(13);
     hit(menu::Hit::Adjust,-1,1);tick();if(change!=0)std::exit(14);
     pressedKey=heldKey=VK_DOWN;for(int i=0;i<9;++i)tick();

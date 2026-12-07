@@ -73,6 +73,7 @@ size_t model_count = 0;
 size_t selected_model = 0;
 float models_timer = 0.0f;
 bool spawn_pending = false;
+uint32_t spawn_pending_model = 0;
 
 template<class... Args>
 void set_status(victory_menu_tone tone, const char* format,Args... args) {
@@ -178,8 +179,6 @@ void update_waypoint_teleport(float delta) {
     if (game->player_position(&actual) == VICTORY_GAME_OK && valid_position(actual) &&
         horizontal_distance(actual, waypoint_target) <= 2.0f) {
         waypoint_confirm_remaining = 0.0f;
-        previous_spot = waypoint_origin;
-        previous_spot_valid = true;
         set_status(VICTORY_MENU_GOOD, "İşaretli noktaya ulaştın (%.0f m)",
             horizontal_distance(waypoint_target, waypoint_origin));
     } else if (waypoint_confirm_remaining <= 0.0f) {
@@ -222,11 +221,19 @@ void VICTORY_MOD_CALL teleport_activate(void*) {
     }
     switch (game->teleport_player(&target)) {
     case VICTORY_GAME_OK:
+        previous_spot = from;
+        previous_spot_valid = true;
         waypoint_target = target;
         waypoint_origin = from;
         waypoint_confirm_remaining = waypoint_confirm_timeout;
         waypoint_retry_remaining = waypoint_retry_delay;
         set_status(VICTORY_MENU_INFO, "Işınlanma gönderildi. Varış kontrol ediliyor");
+        break;
+    case VICTORY_GAME_PARTIAL:
+        previous_spot = from;
+        previous_spot_valid = true;
+        waypoint_retry_remaining = waypoint_retry_delay;
+        set_status(VICTORY_MENU_BAD, "Işınlanma yarıda kaldı. Geri dönüş konumu kaydedildi");
         break;
     case VICTORY_GAME_NO_PLAYER:
         set_status(VICTORY_MENU_BAD, "Karakter hazır değil. Önce hikâye moduna gir");
@@ -366,7 +373,13 @@ void set_wanted(victory_wanted_mode wanted, int direction) {
         }
         return;
     }
-    game->set_wanted_mode(wanted);
+    const auto result=game->set_wanted_mode(wanted);
+    if (result!=VICTORY_GAME_OK) {
+        set_status(VICTORY_MENU_BAD, result==VICTORY_GAME_UNAVAILABLE ?
+            "Aranma ayarı bu oyun sürümünde kullanılamıyor (6AF783D4)" :
+            "Aranma modu değiştirilemedi");
+        return;
+    }
     switch (wanted) {
     case VICTORY_WANTED_NORMAL:
         set_status(VICTORY_MENU_GOOD, "Aranma: Normal");
@@ -852,13 +865,15 @@ void update_weapon_give(float delta) {
     if (weapon_check_timer <= 0.0f) {
         return;
     }
-    const int equipped = game->weapon_equipped(weapon_checked.type)==1 || inventory_control(3,weapon_checked.type)==1 ? 1 : 0;
+    const int sdk_equipped = game->weapon_equipped(weapon_checked.type);
+    const bool equipped = sdk_equipped==1 ||
+        (sdk_equipped<0 && inventory_control(3,weapon_checked.type)==1);
     weapon_check_timer -= delta;
-    if (!hand_attempted && equipped!=1 && weapon_check_timer<=1.4f) {
+    if (!hand_attempted && !equipped && weapon_check_timer<=1.4f) {
         hand_attempted=true;
         inventory_control(0,weapon_checked.type);
     }
-    if (equipped == 1) {
+    if (equipped) {
         weapon_check_timer = 0.0f;
         set_status(VICTORY_MENU_GOOD, "%s kuşanıldı", weapon_display_name(weapon_checked).c_str());
     } else if (weapon_check_timer <= 0.0f) {
@@ -914,6 +929,10 @@ int VICTORY_MOD_CALL spawn_visible(void*) {
 }
 
 void VICTORY_MOD_CALL spawn_activate(void*) {
+    if (spawn_pending) {
+        set_status(VICTORY_MENU_INFO, "Önceki işlem sürüyor");
+        return;
+    }
     if (!model_count) refresh_models();
     if (!model_count) {
         set_status(VICTORY_MENU_BAD, "Henüz araç modeli yok. Oyunun park halinde bir araç yerleştirmesini bekle");
@@ -925,6 +944,7 @@ void VICTORY_MOD_CALL spawn_activate(void*) {
         return;
     }
     spawn_pending = true;
+    spawn_pending_model = model.id;
     if (model.name) {
         set_status(VICTORY_MENU_INFO, "%s çağrılıyor...", model.name);
     } else {
@@ -955,11 +975,16 @@ void update_spawn() {
     if (!spawn_pending) {
         return;
     }
-    const victory_game_result result = game->spawn_vehicle_result(nullptr);
+    uint32_t model_id=0;
+    const victory_game_result result = game->spawn_vehicle_result(&model_id);
     if (result == VICTORY_GAME_PENDING) {
         return;
     }
     spawn_pending = false;
+    if (model_id!=spawn_pending_model) {
+        set_status(VICTORY_MENU_BAD, "Araç çağırma sonucu doğrulanamadı");
+        return;
+    }
     switch (result) {
     case VICTORY_GAME_OK:
         set_status(VICTORY_MENU_GOOD, "Araç önünde oluşturuldu");
@@ -1088,10 +1113,21 @@ void VICTORY_MOD_CALL save_spot(void*) {
 }
 void move_to(victory_vec3 target) {
     victory_vec3 here{};
-    if (!valid_position(target) || game->player_position(&here) != VICTORY_GAME_OK || !valid_position(here) || game->teleport_player(&target) != VICTORY_GAME_OK) {
-        set_status(VICTORY_MENU_BAD,"Işınlanamadın. Yaya durumdayken tekrar dene"); return;
+    if (!valid_position(target) || game->player_position(&here) != VICTORY_GAME_OK || !valid_position(here)) {
+        set_status(VICTORY_MENU_BAD,"Işınlanamadın. Yaya durumdayken tekrar dene");
+        return;
     }
+    const auto result=game->teleport_player(&target);
+    if (result!=VICTORY_GAME_OK && result!=VICTORY_GAME_PARTIAL) {
+        set_status(VICTORY_MENU_BAD,"Işınlanamadın. Yaya durumdayken tekrar dene");
+        return;
+    }
+    waypoint_confirm_remaining=0.0f;
     previous_spot = here; previous_spot_valid = true;
+    if (result==VICTORY_GAME_PARTIAL) {
+        set_status(VICTORY_MENU_BAD,"Işınlanma yarıda kaldı. Geri dönüş konumu kaydedildi");
+        return;
+    }
     set_status(VICTORY_MENU_GOOD,"Işınlandın");
 }
 void VICTORY_MOD_CALL return_to_slot(void*) {
@@ -1319,6 +1355,10 @@ void update_extra_result() {
     if(result>0 && result<=extras::Count){set_status(VICTORY_MENU_INFO,"%s: komut işlendi",extras::features[result-1].label);return;}
     if (action==extras::RemoveTracker && result==-10) {
         set_status(VICTORY_MENU_INFO,"Araçta takip cihazı bulunamadı");
+        return;
+    }
+    if (result==extras::partial_vitals && action==extras::AllVitals) {
+        set_status(VICTORY_MENU_INFO,"Bazı değerler dolduruldu. Diğerleri doğrulanamadı");
         return;
     }
     const char* why=result==-2?"Önce bir araca bin":result==-3?"Önce araçtan in":result==-4?"Diğer ana karaktere ulaşılamıyor":

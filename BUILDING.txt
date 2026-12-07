@@ -1,6 +1,14 @@
 Windows x64 with Visual Studio 2022, CMake 3.24+, PowerShell, Git and Python 3.
 Run: pwsh -File scripts/build.ps1
 
+The Windows build runs the SDK's DLL replacement fixture and the ViceHook ASI
+fixture. F9 on the SDK host reloads changed mods without SDK detours. If a mod
+installed a detour, restart the game to replace it.
+
+PlayerVitals.dll is the trainer's script bridge. The optional standalone
+ViceHook.dll and ViceMenu.asi target is enabled with VICEHOOK_BUILD_STANDALONE=ON.
+Its install destination is standalone/bin. Use it in a separate test profile.
+
 Releases use the main branch. Push changes to main to run the build tests.
 In Actions, run Build and publish trainer on main to publish the next patch.
 Preview only builds, tests, and signs the package without changing Git or Releases.

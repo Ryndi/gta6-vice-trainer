@@ -1,5 +1,5 @@
 #include <windows.h>
-#include "../sdk-input/include/victory_mod_sdk.h"
+#include "../sdk-input/src/game/teleport_write.h"
 #include <cstdio>
 #include <cstring>
 #include <cstdlib>
@@ -16,6 +16,8 @@ static victory_game_api game{};
 static victory_wanted_status wanted{};
 static victory_wanted_mode mode=VICTORY_WANTED_HIDE_IDENTITY;
 static std::string message;
+static victory_menu_tone tone;
+static victory_game_result wantedResult=VICTORY_GAME_OK;
 static uint32_t catalogType = 42;
 static const char* catalogName="Shotgun";
 static uint32_t hour=23, minute=45;
@@ -28,7 +30,49 @@ static auto& find(const char* label){
     std::exit(2);
 }
 static void activate(const char* label){auto& r=find(label); r.on_activate(r.user);}
+static void check_teleport_writes() {
+    static std::array<int,3> positions{};
+    static int fail_write, unreadable;
+    static bool fail_restore, copy_before_failure;
+    const auto read=[](uintptr_t i,void* dst,size_t size) {
+        if (int(i)==unreadable) return false;
+        std::memcpy(dst,&positions[i],size);
+        return true;
+    };
+    const auto write=[](uintptr_t i,const void* src,size_t size) {
+        const auto value=*static_cast<const int*>(src);
+        if (int(i)==fail_write && value==40) {
+            if (copy_before_failure) positions[i]=value;
+            return false;
+        }
+        if (int(i)==fail_write && fail_restore) return false;
+        std::memcpy(&positions[i],src,size);
+        return true;
+    };
+    const int target=40;
+    const std::array<teleport::teleport_write,3> steps={{{0,&target,sizeof(target)},
+        {1,&target,sizeof(target)}, {2,&target,sizeof(target)}}};
+    const std::array initial{1,2,3};
+    positions=initial;
+    fail_write=1;
+    unreadable=-1;
+    copy_before_failure=true;
+    require(teleport::write_teleport_positions(steps,read,write)==VICTORY_GAME_FAILED && positions==initial);
+    fail_restore=true;
+    require(teleport::write_teleport_positions(steps,read,write)==VICTORY_GAME_PARTIAL &&
+        positions==std::array{1,40,3});
+    positions=initial;
+    copy_before_failure=false;
+    require(teleport::write_teleport_positions(steps,read,write)==VICTORY_GAME_FAILED && positions==initial);
+    fail_write=-1;
+    unreadable=2;
+    require(teleport::write_teleport_positions(steps,read,write)==VICTORY_GAME_FAILED && positions==initial);
+    unreadable=-1;
+    require(teleport::write_teleport_positions(steps,read,write)==VICTORY_GAME_OK &&
+        positions==std::array{40,40,40});
+}
 int wmain(int argc,wchar_t** argv){
+    check_teleport_writes();
     require(argc==2);
     auto dll=LoadLibraryW(argv[1]);require(dll!=nullptr);
     auto query=reinterpret_cast<victory_mod_query_fn>(GetProcAddress(dll,"victory_mod_query"));require(query!=nullptr);
@@ -43,14 +87,14 @@ int wmain(int argc,wchar_t** argv){
         if(r->binding_id) require(binding_ids.insert(r->binding_id).second);
         return 1;
     };
-    menu.set_status=[](victory_menu_tone,const char* msg){message=msg;};
+    menu.set_status=[](victory_menu_tone status,const char* msg){tone=status;message=msg;};
     menu.is_open=[](){return 0;};
     game.player_position=[](victory_vec3* v){*v=position;return VICTORY_GAME_OK;};
     game.teleport_player=[](const victory_vec3* v){position=*v;return VICTORY_GAME_OK;};
     game.world_time=[](uint32_t* h,uint32_t* m){*h=hour;if(m)*m=minute;return VICTORY_GAME_OK;};
     game.set_world_time=[](uint32_t h,uint32_t m){hour=h;minute=m;return VICTORY_GAME_OK;};
     game.wanted_mode=[](){return mode;};
-    game.set_wanted_mode=[](victory_wanted_mode next){mode=next;return VICTORY_GAME_OK;};
+    game.set_wanted_mode=[](victory_wanted_mode next){if(wantedResult==VICTORY_GAME_OK)mode=next;return wantedResult;};
     game.wanted_status=[](victory_wanted_status* out){*out=wanted;return VICTORY_GAME_OK;};
     game.available=[](victory_game_feature){return 1;};
     game.weapon_count=[](){return uint32_t{1};};
@@ -58,6 +102,10 @@ int wmain(int argc,wchar_t** argv){
         out->type=catalogType;strcpy_s(out->name,catalogName);return VICTORY_GAME_OK;
     };
     query()->on_load(&host);
+    wantedResult=VICTORY_GAME_NOT_READY;
+    activate("Aranma modu");
+    require(mode==VICTORY_WANTED_HIDE_IDENTITY && tone==VICTORY_MENU_BAD);
+    wantedResult=VICTORY_GAME_OK;
     auto& weapon=find("Silah ver");
     char value[128]{};
     for(auto pair: {std::pair{"Shotgun","Av tüfeği"}, {"Deever Tech DSG","Deever Tech DSG"},
@@ -159,6 +207,42 @@ int wmain(int argc,wchar_t** argv){
     query()->on_frame(&frame);
     activate("İşaretli noktaya ışınlan");
     require(teleports==1 && message=="Zaten harita işaretinin yakınındasın");
+    static victory_game_result teleportResult=VICTORY_GAME_PARTIAL;
+    game.teleport_player=[](const victory_vec3* v){position=*v;return teleportResult;};
+    activate("Skyfall");
+    require(position.z==110 && tone==VICTORY_MENU_BAD &&
+        message=="Işınlanma yarıda kaldı. Geri dönüş konumu kaydedildi");
+    teleportResult=VICTORY_GAME_OK;
+    activate("Işınlanmayı geri al");
+    require(position.x==100 && position.y==200 && position.z==10 && tone==VICTORY_MENU_GOOD);
+
+    static int spawnCalls=0;
+    static uint32_t requestedModel=0;
+    static uint32_t finishedModel=0;
+    game.vehicle_model_count=[](){return 2u;};
+    game.vehicle_model_info=[](uint32_t i,victory_vehicle_model* out){
+        out->model_id=i+101;
+        return VICTORY_GAME_OK;
+    };
+    game.spawn_vehicle=[](uint32_t id){++spawnCalls;requestedModel=id;return VICTORY_GAME_PENDING;};
+    game.spawn_vehicle_result=[](uint32_t* id){
+        if (!finishedModel) return VICTORY_GAME_PENDING;
+        *id=finishedModel;
+        return VICTORY_GAME_OK;
+    };
+    activate("Araç çağır");
+    auto& spawn=find("Araç çağır");
+    spawn.on_adjust(spawn.user,1,0,0);
+    activate("Araç çağır");
+    require(spawnCalls==1 && requestedModel==101);
+    finishedModel=102;
+    query()->on_frame(&frame);
+    require(tone==VICTORY_MENU_BAD && message=="Araç çağırma sonucu doğrulanamadı");
+    activate("Araç çağır");
+    require(spawnCalls==2 && requestedModel==102);
+    query()->on_frame(&frame);
+    require(tone==VICTORY_MENU_GOOD && message=="Araç önünde oluşturuldu");
+
     static int focus=0;
     game.focus_lock_state=[](){return focus;};
     game.set_focus_lock=[](int enabled){focus=enabled;return 1;};

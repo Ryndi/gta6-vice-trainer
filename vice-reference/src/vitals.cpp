@@ -11,6 +11,7 @@
 namespace {
 std::atomic<int> request{0}, result{0};
 std::atomic<bool> ready{false}, endless{false};
+std::atomic<bool> healthAvailable{false}, staminaAvailable{false};
 }
 #include "vehicle_access.inc"
 #include "extras.inc"
@@ -28,10 +29,11 @@ extern "C" __declspec(dllexport) int inventoryControl(int action, uint32_t type)
         return item_result.exchange(0);
     }
     if (action==3) {
-        return type && equipped_query.load()==type ? 1 : 0;
+        return ready && type && equipped_query.load()==type ? 1 : 0;
     }
     if (!ready || !type || (action!=0 && action!=1)) return 0;
     if (action==0) {
+        equipped_query=0;
         hand_deadline=GetTickCount64()+2500;
         hand_request.store(type);
         return 1;
@@ -49,6 +51,8 @@ extern "C" __declspec(dllexport) int vitalsControl(int action) {
     if (action == 6) { extension::releaseRun=true; endless = false; request = 0; result = 0; return 1; }
     if (action == 3 && endless.load()) { endless = false; return 1; }
     if (!ready.load()) return 0;
+    if ((action == 1 && !healthAvailable) ||
+        ((action == 2 || action == 3) && !staminaAvailable)) return 0;
     if (action == 3) { endless = true; return 1; }
     if (action == 8) return nativeExists(0x8C63A2329E25363Cull) &&
         nativeExists(0xCB46515410D66217ull) && nativeExists(0xA062B76B21937A68ull);
@@ -72,10 +76,14 @@ bool refill_focus(Ped ped) {
 }
 
 void runVitals() {
-    for (auto id : {0x6471F11FF69D8A77ull, 0x92E8F3C3EA28A89Full, 0x742054EA53D89812ull,
-                    0x158C3F087DC97878ull, 0x76405DE098A97F2Full}) {
-        if (!nativeExists(id)) { logLine("Vitals unavailable: missing game function"); return; }
+    if (!nativeExists(0x6471F11FF69D8A77ull)) {
+        logLine("Game actions unavailable: local player native missing");
+        return;
     }
+    healthAvailable=nativeExists(0x92E8F3C3EA28A89Full) && nativeExists(0x742054EA53D89812ull) &&
+        nativeExists(0x158C3F087DC97878ull);
+    staminaAvailable=nativeExists(0x49EC11AA34BD501Dull) && nativeExists(0x76C5574A88A5E358ull) &&
+        nativeExists(0x76405DE098A97F2Full);
     bool announced = false;
     for (;;) {
         const Ped ped = PLAYER::PLAYER_PED_ID();
@@ -87,10 +95,11 @@ void runVitals() {
         } else {
             if (action == 7) result = vitalsControl(8) && refill_focus(ped) ? 7 : -7;
             if (action == 1) {
+                const auto before=nativeFailureCount();
                 const int max = ENTITY::GET_ENTITY_MAX_HEALTH(ped, FALSE);
-                if (max > 0 && ENTITY::GET_ENTITY_HEALTH(ped) > 0) {
+                if (max > 0 && ENTITY::GET_ENTITY_HEALTH(ped) > 0 && nativeFailureCount()==before) {
                     ENTITY::SET_ENTITY_HEALTH(ped, max, Entity{}, FALSE, FALSE);
-                    result = ENTITY::GET_ENTITY_HEALTH(ped) >= max ? 1 : -1;
+                    result = ENTITY::GET_ENTITY_HEALTH(ped) >= max && nativeFailureCount()==before ? 1 : -1;
                 } else result = -1;
             }
             if (action == 2 || endless.load()) {
@@ -101,10 +110,6 @@ void runVitals() {
                 } else if (action == 2) result = 2;
             }
         }
-        if (ped.valid() && nativeExists(0x465FE2ABC5781BB4ull)) {
-            Hash current=0;
-            if (WEAPON::GET_CURRENT_PED_WEAPON(ped,reinterpret_cast<Any>(&current),0,FALSE)) equipped_query=current;
-        } else equipped_query=0;
         if (auto type=hand_request.load()) {
             if (GetTickCount64()>hand_deadline || !ped.valid()) {
                 hand_request.compare_exchange_strong(type,0);
@@ -119,6 +124,13 @@ void runVitals() {
                 hand_request.compare_exchange_strong(type,0);
             }
         }
+        Hash current=0;
+        if (ped.valid() && nativeExists(0x465FE2ABC5781BB4ull)) {
+            const auto before=nativeFailureCount();
+            if (!WEAPON::GET_CURRENT_PED_WEAPON(ped,reinterpret_cast<Any>(&current),0,FALSE) ||
+                nativeFailureCount()!=before) current=0;
+        }
+        equipped_query=current;
         if (auto type=item_request.exchange(0)) {
             bool increased=false;
             if (GetTickCount64()<=item_deadline && ped.valid() && nativeExists(0xAA86B93EC62DDFCEull) && nativeExists(0xEE189281A02E1E0Full)) {

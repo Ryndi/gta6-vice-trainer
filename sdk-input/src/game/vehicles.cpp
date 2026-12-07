@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <mutex>
 
 namespace game {
 namespace {
@@ -66,9 +67,10 @@ struct alignas(16) descriptor_buffer {
 };
 std::array<descriptor_buffer, 16> spawn_descriptors{};
 size_t next_descriptor = 0;
-std::atomic<bool> spawn_pending{false};
-std::atomic<uint32_t> spawn_model_id{0};
-std::atomic<int> spawn_result{VICTORY_GAME_IDLE};
+std::mutex spawn_mutex;
+bool spawn_queued=false;
+uint32_t spawn_model_id=0;
+victory_game_result spawn_result=VICTORY_GAME_IDLE;
 thread_local bool inside_our_spawn = false;
 // Spots of recent spawns (title thread only).
 std::array<world_position, 8> recent_spawns{};
@@ -348,9 +350,17 @@ void vehicles_frame(float delta) {
 }
 
 void vehicles_title_tick() {
-    if (spawn_pending.exchange(false, std::memory_order_acq_rel)) {
-        spawn_result.store(perform_spawn(spawn_model_id.load(std::memory_order_acquire)), std::memory_order_release);
+    if constexpr (!vehicle_spawn_enabled) return;
+    uint32_t model_id;
+    {
+        std::lock_guard lock(spawn_mutex);
+        if (!spawn_queued) return;
+        model_id=spawn_model_id;
+        spawn_queued=false;
     }
+    const auto result=perform_spawn(model_id);
+    std::lock_guard lock(spawn_mutex);
+    spawn_result=result;
 }
 
 uint32_t VICTORY_MOD_CALL api_vehicle_model_count() {
@@ -369,17 +379,23 @@ victory_game_result VICTORY_MOD_CALL api_spawn_vehicle(uint32_t model_id) {
     if (!is_available(VICTORY_GAME_FEATURE_VEHICLES)) {
         return VICTORY_GAME_UNAVAILABLE;
     }
-    spawn_model_id.store(model_id, std::memory_order_release);
-    spawn_result.store(VICTORY_GAME_PENDING, std::memory_order_release);
-    spawn_pending.store(true, std::memory_order_release);
+    std::lock_guard lock(spawn_mutex);
+    if (spawn_result!=VICTORY_GAME_IDLE) return VICTORY_GAME_NOT_READY;
+    spawn_model_id=model_id;
+    spawn_result=VICTORY_GAME_PENDING;
+    spawn_queued=true;
     return VICTORY_GAME_PENDING;
 }
 
 victory_game_result VICTORY_MOD_CALL api_spawn_vehicle_result(uint32_t* model_id) {
-    if (model_id) {
-        *model_id = spawn_model_id.load(std::memory_order_acquire);
+    std::lock_guard lock(spawn_mutex);
+    if (model_id) *model_id=spawn_model_id;
+    const auto result=spawn_result;
+    if (result!=VICTORY_GAME_PENDING) {
+        spawn_result=VICTORY_GAME_IDLE;
+        spawn_model_id=0;
     }
-    return static_cast<victory_game_result>(spawn_result.load(std::memory_order_acquire));
+    return result;
 }
 
 } // namespace game

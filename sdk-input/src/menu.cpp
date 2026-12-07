@@ -200,6 +200,7 @@ bool call_mod(void* owner, call kind, const victory_menu_item* callbacks, void* 
     host::leave_mod();
     if (!ok) {
         faulted_owner = owner;
+        host::fault_mod(owner);
     }
     return ok;
 }
@@ -835,9 +836,13 @@ void frame(const victory_mod_frame* frame) {
         if(!panel_position.dragging && pointer_matches_layout) {
             for(auto h=targets.rbegin();h!=targets.rend();++h) {
                 if(!h->contains(pointer_x,pointer_y))continue;
-                if(wheel_steps)step=wheel_steps>0 ? -1 : 1;
-                if(!pointer_click || pointer_close_only || h->kind==Hit::Close)break;
+                if(!pointer_click) {
+                    if(wheel_steps)step=wheel_steps>0 ? -1 : 1;
+                    break;
+                }
+                if(pointer_close_only || h->kind==Hit::Close)break;
                 if(h->kind==Hit::Drag) {
+                    step=0;
                     panel_position.grab_x=pointer_x-h->x;
                     panel_position.grab_y=pointer_y-h->y;
                     panel_position.dragging=pointer_down;
@@ -845,6 +850,7 @@ void frame(const victory_mod_frame* frame) {
                 }
                 auto row=std::find_if(rows.begin(),rows.end(),[&](const Row& r){return r.item==h->item;});
                 if(row==rows.end())break;
+                step=0;
                 selected=static_cast<size_t>(row-rows.begin());
                 if(h->kind==Hit::Tab)adjust=h->argument-*items[h->item].callbacks.active_tab;
                 else if(h->kind==Hit::Adjust)adjust=h->argument;

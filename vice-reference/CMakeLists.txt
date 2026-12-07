@@ -23,20 +23,29 @@ add_library(minhook STATIC
   ${minhook_SOURCE_DIR}/src/hde/hde64.c)
 target_include_directories(minhook PUBLIC ${minhook_SOURCE_DIR}/include)
 
-# The loader: ViceHook.dll (+ ViceHook.lib, the import library plugins link to)
-add_library(ViceHook SHARED src/vitals.cpp src/core.cpp src/overlay.cpp src/console.cpp src/trace.cpp src/input.cpp src/spawn.cpp)
+set(vicehook_sources src/core.cpp src/overlay.cpp src/console.cpp src/trace.cpp src/input.cpp src/spawn.cpp)
+add_library(ViceHook SHARED src/vitals.cpp ${vicehook_sources})
 target_link_libraries(ViceHook PRIVATE minhook psapi)
 target_compile_options(ViceHook PRIVATE /W4 /EHa)
+set_target_properties(ViceHook PROPERTIES OUTPUT_NAME PlayerVitals)
 
-# The bundled cheat menu: ViceMenu.asi
-add_library(ViceMenu SHARED menu/menu.cpp)
-target_link_libraries(ViceMenu PRIVATE ViceHook)
-set_target_properties(ViceMenu PROPERTIES SUFFIX ".asi")
-target_compile_options(ViceMenu PRIVATE /W4 /bigobj)
+# Developer build of the upstream-style ASI loader, separate from PlayerVitals.
+option(VICEHOOK_BUILD_STANDALONE "Build the standalone ASI loader and ViceMenu" OFF)
+if(VICEHOOK_BUILD_STANDALONE)
+  add_library(ViceHookStandalone SHARED ${vicehook_sources})
+  target_compile_definitions(ViceHookStandalone PRIVATE VICEHOOK_STANDALONE)
+  target_link_libraries(ViceHookStandalone PRIVATE minhook psapi)
+  target_compile_options(ViceHookStandalone PRIVATE /W4 /EHa)
+  set_target_properties(ViceHookStandalone PROPERTIES OUTPUT_NAME ViceHook)
 
-# Release zip layout: bin/ (drop-in files) and SDK/ (headers + import library)
+  add_library(ViceMenu SHARED menu/menu.cpp)
+  target_link_libraries(ViceMenu PRIVATE ViceHookStandalone)
+  set_target_properties(ViceMenu PROPERTIES SUFFIX ".asi")
+  target_compile_options(ViceMenu PRIVATE /W4 /bigobj)
+
+  install(TARGETS ViceHookStandalone ViceMenu RUNTIME DESTINATION standalone/bin ARCHIVE DESTINATION standalone/SDK/lib)
+endif()
 install(TARGETS ViceHook RUNTIME DESTINATION bin ARCHIVE DESTINATION SDK/lib)
-install(TARGETS ViceMenu RUNTIME DESTINATION bin)
 install(DIRECTORY sdk/inc/ DESTINATION SDK/inc)
 install(FILES LICENSE NOTICE.txt DESTINATION .)
 
@@ -49,7 +58,7 @@ target_compile_options(selftest PRIVATE /EHa)
 # Plugin loading and hot reload with a stand-in plugin: build/Release/reloadtest.exe build/Release/testplugin.asi
 add_library(testplugin SHARED tests/testplugin.cpp)
 set_target_properties(testplugin PROPERTIES SUFFIX ".asi")
-add_executable(reloadtest tests/reloadtest.cpp src/overlay.cpp src/console.cpp src/trace.cpp src/input.cpp src/spawn.cpp)
+add_executable(reloadtest tests/reloadtest.cpp src/vitals.cpp src/overlay.cpp src/console.cpp src/trace.cpp src/input.cpp src/spawn.cpp)
 target_link_libraries(reloadtest PRIVATE minhook psapi)
 target_compile_options(reloadtest PRIVATE /EHa)
 
@@ -62,5 +71,4 @@ set_target_properties(SpawnLab PROPERTIES SUFFIX ".asi")
 add_executable(overlaytest tests/overlaytest.cpp)
 target_compile_options(overlaytest PRIVATE /EHa)
 
-set_target_properties(ViceHook PROPERTIES OUTPUT_NAME PlayerVitals)
 target_sources(selftest PRIVATE src/vitals.cpp)

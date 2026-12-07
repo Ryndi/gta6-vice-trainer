@@ -21,8 +21,7 @@ FetchContent_Declare(
 )
 FetchContent_MakeAvailable(minhook imgui)
 
-add_library(victory_mod_host SHARED
-    src/host.cpp
+set(host_support_sources
     src/menu.cpp
     src/game/core.cpp
     src/game/focus.cpp
@@ -38,6 +37,7 @@ add_library(victory_mod_host SHARED
     ${imgui_SOURCE_DIR}/imgui_widgets.cpp
     ${imgui_SOURCE_DIR}/backends/imgui_impl_dx12.cpp
 )
+add_library(victory_mod_host SHARED src/host.cpp ${host_support_sources})
 target_include_directories(victory_mod_host PRIVATE
     include
     ${imgui_SOURCE_DIR}
@@ -89,4 +89,14 @@ if(GTA6_MOD_SDK_DEPLOY_EXAMPLE)
 endif()
 
 add_executable(menu_focus WIN32 src/menu_focus.cpp)
+
+add_library(host_reload_fixture SHARED EXCLUDE_FROM_ALL tests/reload_fixture.cpp)
+target_include_directories(host_reload_fixture PRIVATE include)
+target_compile_options(host_reload_fixture PRIVATE /Od)
+
+add_executable(host_reload_test EXCLUDE_FROM_ALL tests/reload_test.cpp ${host_support_sources})
+target_include_directories(host_reload_test PRIVATE include ${imgui_SOURCE_DIR} ${imgui_SOURCE_DIR}/backends)
+target_compile_definitions(host_reload_test PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX TRAINER_VERSION="${trainer_version}")
+target_compile_options(host_reload_test PRIVATE /W4 /EHsc /utf-8)
+target_link_libraries(host_reload_test PRIVATE minhook d3dcompiler)
 

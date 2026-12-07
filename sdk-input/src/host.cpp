@@ -17,10 +17,12 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <cwchar>
 #include <filesystem>
 #include <memory>
 #include <mutex>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -29,24 +31,34 @@ using Microsoft::WRL::ComPtr;
 namespace {
 
 using PresentFn = HRESULT(STDMETHODCALLTYPE*)(IDXGISwapChain*, UINT, UINT);
+using Present1Fn = HRESULT(STDMETHODCALLTYPE*)(IDXGISwapChain1*, UINT, UINT, const DXGI_PRESENT_PARAMETERS*);
 using ResizeBuffersFn = HRESULT(STDMETHODCALLTYPE*)(IDXGISwapChain*, UINT, UINT, UINT, DXGI_FORMAT, UINT);
-using ExecuteCommandListsFn = void(STDMETHODCALLTYPE*)(ID3D12CommandQueue*, UINT, ID3D12CommandList* const*);
+using ResizeBuffers1Fn = HRESULT(STDMETHODCALLTYPE*)(IDXGISwapChain3*, UINT, UINT, UINT, DXGI_FORMAT, UINT, const UINT*, IUnknown* const*);
+using CreateSwapChainFn = HRESULT(STDMETHODCALLTYPE*)(IDXGIFactory*, IUnknown*, DXGI_SWAP_CHAIN_DESC*, IDXGISwapChain**);
+using CreateSwapChainForHwndFn = HRESULT(STDMETHODCALLTYPE*)(IDXGIFactory2*, IUnknown*, HWND, const DXGI_SWAP_CHAIN_DESC1*,
+    const DXGI_SWAP_CHAIN_FULLSCREEN_DESC*, IDXGIOutput*, IDXGISwapChain1**);
 using D3D12CreateDeviceFn = HRESULT(WINAPI*)(IUnknown*, D3D_FEATURE_LEVEL, REFIID, void**);
 using CreateDXGIFactory1Fn = HRESULT(WINAPI*)(REFIID, void**);
 
 PresentFn original_present = nullptr;
+Present1Fn original_present1 = nullptr;
 ResizeBuffersFn original_resize_buffers = nullptr;
-ExecuteCommandListsFn original_execute_command_lists = nullptr;
+ResizeBuffers1Fn original_resize_buffers1 = nullptr;
+CreateSwapChainFn original_create_swap_chain = nullptr;
+CreateSwapChainForHwndFn original_create_swap_chain_for_hwnd = nullptr;
 HMODULE host_module = nullptr;
 
-std::mutex queue_mutex;
-std::vector<ComPtr<ID3D12CommandQueue>> direct_queues;
 std::mutex overlay_mutex;
+std::atomic<HWND> render_title = nullptr;
+std::atomic<unsigned> resizing_buffers = 0;
+std::atomic_bool render_disabled = false;
+std::chrono::steady_clock::time_point last_rendered{}; // Under overlay_mutex.
 std::mutex log_mutex;
 std::atomic_bool stopping = false;
 std::array<uint8_t, 256> current_keys{};
 std::array<uint8_t, 256> previous_keys{};
 std::array<uint8_t, 256> focus_key_presses{};
+HWND frame_input_window = nullptr;
 update_runner::Runner updater;
 
 struct LoadedMod {
@@ -54,13 +66,14 @@ struct LoadedMod {
     const victory_mod_descriptor* descriptor = nullptr;
     bool enabled = true;
     std::filesystem::path path;
+    std::filesystem::path image_copy;
     std::filesystem::file_time_type write_time{};
-    std::vector<void*> hooks; // targets installed by this mod, removed on hot reload
+    std::vector<void*> hooks;
 };
 
 std::vector<LoadedMod> mods;
 // Hooks installed while a mod callback runs are attributed to that mod (callbacks are serialized).
-std::vector<void*>* hook_sink = nullptr;
+thread_local std::vector<void*>* hook_sink = nullptr;
 
 std::filesystem::path host_path() {
     std::wstring path(32768, L'\0');
@@ -259,20 +272,28 @@ uintptr_t VICTORY_MOD_CALL sdk_scan_title(const uint8_t* pattern, const char* ma
     return 0;
 }
 
-int VICTORY_MOD_CALL sdk_install_hook(void* target, void* detour, void** original) {
+bool install_detour(void* target, void* detour, void** original) {
     if (!target || !detour || !original) {
-        return 0;
+        return false;
     }
     const MH_STATUS created = MH_CreateHook(target, detour, original);
     if (created != MH_OK) {
-        return 0;
+        return false;
     }
     if (MH_EnableHook(target) != MH_OK) {
         MH_RemoveHook(target);
-        return 0;
+        return false;
     }
-    if (hook_sink) {
-        hook_sink->push_back(target);
+    return true;
+}
+
+int VICTORY_MOD_CALL sdk_install_hook(void* target, void* detour, void** original) {
+    if (!hook_sink) return 0;
+    // Record ownership before enabling the detour, even when allocation fails.
+    hook_sink->push_back(target);
+    if (!install_detour(target, detour, original)) {
+        hook_sink->pop_back();
+        return 0;
     }
     return 1;
 }
@@ -301,7 +322,11 @@ const victory_mod_host_api host_api = {
 
 const victory_mod_descriptor* safe_query(victory_mod_query_fn query) {
     __try {
-        return query();
+        const victory_mod_descriptor* descriptor = query();
+        if (descriptor && descriptor->struct_size >= sizeof(victory_mod_descriptor) &&
+            descriptor->abi_version == VICTORY_MOD_SDK_ABI_VERSION && descriptor->name)
+            return descriptor;
+        return nullptr;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return nullptr;
     }
@@ -341,37 +366,90 @@ std::vector<std::filesystem::path> mod_paths() {
     return paths;
 }
 
-bool load_mod(const std::filesystem::path& path, LoadedMod* out) {
-    HMODULE module = LoadLibraryExW(
-        path.c_str(),
-        nullptr,
-        LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
-    if (!module) {
-        sdk_log(VICTORY_MOD_LOG_ERROR, ("Could not load mod: " + path.filename().string()).c_str());
+bool safe_on_unload(void(VICTORY_MOD_CALL* callback)()) {
+    __try {
+        callback();
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
         return false;
     }
-    const auto query = reinterpret_cast<victory_mod_query_fn>(GetProcAddress(module, "victory_mod_query"));
-    const victory_mod_descriptor* descriptor = query ? safe_query(query) : nullptr;
-    if (!descriptor || descriptor->struct_size < sizeof(victory_mod_descriptor) ||
-        descriptor->abi_version != VICTORY_MOD_SDK_ABI_VERSION || !descriptor->name) {
-        sdk_log(VICTORY_MOD_LOG_ERROR, ("Invalid mod ABI: " + path.filename().string()).c_str());
-        FreeLibrary(module);
-        return false;
-    }
+}
 
+void disable_mod(LoadedMod& mod) noexcept {
+    mod.enabled = false;
+    // A disabled detour can still be returning on another thread. Leave its
+    // trampoline and image mapped for the rest of the process.
+    for (void* target : mod.hooks) {
+        const MH_STATUS status = MH_DisableHook(target);
+        if (status != MH_OK && status != MH_ERROR_DISABLED)
+            OutputDebugStringA("gta6-mod-sdk: could not disable faulted mod detour\n");
+    }
+}
+
+void release_mod_image(const LoadedMod& mod) {
+    if (FreeLibrary(mod.module) && !mod.image_copy.empty())
+        DeleteFileW(mod.image_copy.c_str());
+}
+
+constexpr std::wstring_view reload_prefix = L".trainer-reload-";
+
+void clean_reload_images() {
+    std::error_code error;
+    for (const auto& entry : std::filesystem::directory_iterator(sdk_directory(), error)) {
+        const auto name = entry.path().filename().wstring();
+        if (!name.starts_with(reload_prefix) || !name.ends_with(L".tmp")) continue;
+        const wchar_t* digits = name.c_str() + reload_prefix.size();
+        wchar_t* end = nullptr;
+        const DWORD pid = std::wcstoul(digits, &end, 10);
+        if (!pid || end == digits || *end != L'-') continue;
+        HANDLE owner = OpenProcess(SYNCHRONIZE, FALSE, pid);
+        const bool stopped = owner ? WaitForSingleObject(owner, 0) == WAIT_OBJECT_0 :
+            GetLastError() == ERROR_INVALID_PARAMETER;
+        if (owner) CloseHandle(owner);
+        if (stopped) DeleteFileW(entry.path().c_str());
+    }
+}
+
+bool load_mod(const std::filesystem::path& path, LoadedMod* out, bool replacement = false) {
     LoadedMod mod;
-    mod.module = module;
-    mod.descriptor = descriptor;
     mod.path = path;
     std::error_code error;
     mod.write_time = std::filesystem::last_write_time(path, error);
+    if (error) return false;
+    if (replacement) {
+        static unsigned generation = 0; // The loader and reloader are serialized.
+        const std::wstring copy = std::wstring(reload_prefix) + std::to_wstring(GetCurrentProcessId()) +
+            L"-" + std::to_wstring(GetTickCount64()) + L"-" + std::to_wstring(++generation) + L".tmp";
+        mod.image_copy = path.parent_path() / copy;
+        if (!CopyFileW(path.c_str(), mod.image_copy.c_str(), TRUE)) return false;
+    }
+    const auto& image = replacement ? mod.image_copy : path;
+    HMODULE module = LoadLibraryExW(
+        image.c_str(),
+        nullptr,
+        LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (!module) {
+        if (replacement) DeleteFileW(image.c_str());
+        sdk_log(VICTORY_MOD_LOG_ERROR, ("Could not load mod: " + path.filename().string()).c_str());
+        return false;
+    }
+    mod.module = module;
+    const auto query = reinterpret_cast<victory_mod_query_fn>(GetProcAddress(module, "victory_mod_query"));
+    const victory_mod_descriptor* descriptor = query ? safe_query(query) : nullptr;
+    if (!descriptor) {
+        sdk_log(VICTORY_MOD_LOG_ERROR, ("Invalid mod ABI: " + path.filename().string()).c_str());
+        release_mod_image(mod);
+        return false;
+    }
+
+    mod.descriptor = descriptor;
     hook_sink = &mod.hooks;
     menu::set_current(module, descriptor->name);
     const bool loaded = !descriptor->on_load || safe_on_load(descriptor->on_load);
     menu::set_current(nullptr, nullptr);
     hook_sink = nullptr;
     if (!loaded) {
-        mod.enabled = false;
+        disable_mod(mod);
         menu::remove_owner(module);
         sdk_log(VICTORY_MOD_LOG_ERROR, (std::string("Mod crashed in on_load: ") + descriptor->name).c_str());
         menu::notify(VICTORY_MENU_BAD, (std::string(descriptor->name) + " yüklenirken hata verdi").c_str());
@@ -385,6 +463,7 @@ bool load_mod(const std::filesystem::path& path, LoadedMod* out) {
 }
 
 void load_mods() {
+    clean_reload_images();
     const auto paths = mod_paths();
     if (paths.empty()) {
         sdk_log(VICTORY_MOD_LOG_WARNING, "No mods found");
@@ -398,19 +477,9 @@ void load_mods() {
     }
 }
 
-bool safe_on_unload(void(VICTORY_MOD_CALL* callback)()) {
-    __try {
-        callback();
-        return true;
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
-        return false;
-    }
-}
-
-// F9: unload every mod whose DLL changed on disk (rebuilt, or renamed aside and replaced), then
-// load it again; new DLLs in the mods folder are loaded too. Unchanged mods (including the Go
-// runtime mod, which cannot be unloaded) are left alone. Runs on the render thread with
-// overlay_mutex held, so no on_frame call is in progress.
+// F9 validates and initializes an independent image before retiring the old
+// one. SDK detours have no cross-thread quiescence contract, so hooked mods
+// update on game restart. Runs with overlay_mutex held.
 void reload_changed_mods() {
     sdk_log(VICTORY_MOD_LOG_INFO, "Hot reload requested");
     size_t reloaded = 0;
@@ -420,29 +489,23 @@ void reload_changed_mods() {
         if (error || now == mod.write_time) {
             continue;
         }
-        const std::string name = mod.descriptor && mod.descriptor->name ? mod.descriptor->name : "?";
-        if (mod.descriptor && mod.descriptor->on_unload) {
-            safe_on_unload(mod.descriptor->on_unload);
+        mod.write_time = now;
+        if (!mod.hooks.empty()) {
+            menu::notify(VICTORY_MENU_INFO, "Kancalı mod için oyunu yeniden başlat");
+            sdk_log(VICTORY_MOD_LOG_INFO, ("Restart required to replace hooked mod: " + mod.path.filename().string()).c_str());
+            continue;
         }
-        menu::remove_owner(mod.module);
-        for (void* target : mod.hooks) {
-            MH_DisableHook(target);
-            MH_RemoveHook(target);
-        }
-        // Let title threads that were inside the mod's detours return before its code goes away.
-        std::this_thread::sleep_for(std::chrono::milliseconds(300));
-        FreeLibrary(mod.module);
         LoadedMod fresh;
-        if (load_mod(mod.path, &fresh)) {
-            mod = std::move(fresh);
-            ++reloaded;
-        } else {
-            mod.module = nullptr;
-            mod.descriptor = nullptr;
-            mod.enabled = false;
-            mod.hooks.clear();
-            sdk_log(VICTORY_MOD_LOG_ERROR, ("Hot reload failed for " + name).c_str());
+        if (!load_mod(mod.path, &fresh, true) || !fresh.enabled) {
+            sdk_log(VICTORY_MOD_LOG_ERROR, ("Hot reload rejected: " + mod.path.filename().string()).c_str());
+            continue;
         }
+        const bool retired = mod.enabled && mod.descriptor->on_unload && safe_on_unload(mod.descriptor->on_unload);
+        menu::remove_owner(mod.module);
+        if (retired) release_mod_image(mod);
+        else sdk_log(VICTORY_MOD_LOG_WARNING, ("Previous mod image retained: " + mod.path.filename().string()).c_str());
+        mod = std::move(fresh);
+        ++reloaded;
     }
     for (const auto& path : mod_paths()) {
         const bool known = std::ranges::any_of(mods, [&](const LoadedMod& m) { return m.path == path; });
@@ -478,7 +541,7 @@ void run_frame(const victory_mod_frame& frame) {
         menu::set_current(nullptr, nullptr);
         hook_sink = nullptr;
         if (!ok) {
-            mod.enabled = false;
+            disable_mod(mod);
             menu::remove_owner(mod.module);
             sdk_log(VICTORY_MOD_LOG_ERROR, (std::string("Disabled mod after on_frame crash: ") + mod.descriptor->name).c_str());
         }
@@ -534,12 +597,14 @@ void VICTORY_MOD_CALL frame_measure_text(float size, const char* text, float* wi
 }
 
 int VICTORY_MOD_CALL frame_key_down(uint32_t virtual_key) {
-    return virtual_key < current_keys.size() && current_keys[virtual_key] ? 1 : 0;
+    return virtual_key < current_keys.size() && current_keys[virtual_key] &&
+        frame_input_window && GetForegroundWindow() == frame_input_window ? 1 : 0;
 }
 
 int VICTORY_MOD_CALL frame_key_pressed(uint32_t virtual_key) {
     return virtual_key < current_keys.size() && !previous_keys[virtual_key] &&
-        (current_keys[virtual_key] || focus_key_presses[virtual_key]) ? 1 : 0;
+        (current_keys[virtual_key] || focus_key_presses[virtual_key]) &&
+        frame_input_window && GetForegroundWindow() == frame_input_window ? 1 : 0;
 }
 
 void poll_keys() {
@@ -571,6 +636,7 @@ public:
         }
 
         format_ = desc.BufferDesc.Format;
+        window_ = desc.OutputWindow;
         width_ = desc.BufferDesc.Width;
         height_ = desc.BufferDesc.Height;
 
@@ -653,7 +719,6 @@ public:
     }
 
     ~Overlay() {
-        wait_for_all_frames();
         if (initialized_) {
             ImGui_ImplDX12_Shutdown();
             ImGui::DestroyContext();
@@ -669,6 +734,17 @@ public:
         return candidate.Get() == swap_chain_.Get();
     }
 
+    HWND window() const { return window_; }
+    void clear_focus() { had_focus_ = false; }
+
+    bool drain() {
+        if (next_fence_value_ == 0 || FAILED(device_->GetDeviceRemovedReason())) return true;
+        if (submission_unsynchronized_ && FAILED(queue_->Signal(fence_.Get(), next_fence_value_))) {
+            return FAILED(device_->GetDeviceRemovedReason());
+        }
+        return wait_for_fence(next_fence_value_) || FAILED(device_->GetDeviceRemovedReason());
+    }
+
     bool render() {
         if (!initialized_) {
             return false;
@@ -678,7 +754,7 @@ public:
             return false;
         }
         auto& resources = frames_[index];
-        if (!wait_for_frame(resources) || FAILED(resources.allocator->Reset()) ||
+        if (!wait_for_fence(resources.fence_value) || FAILED(resources.allocator->Reset()) ||
             FAILED(command_list_->Reset(resources.allocator.Get(), nullptr))) {
             return false;
         }
@@ -705,7 +781,16 @@ public:
         io.DeltaTime = delta;
         ImGui_ImplDX12_NewFrame();
         ImGui::NewFrame();
-        poll_keys();
+        const bool focused = desc.OutputWindow && desc.OutputWindow == GetForegroundWindow();
+        frame_input_window = focused ? desc.OutputWindow : nullptr;
+        if (focused) {
+            poll_keys();
+            if (!had_focus_) previous_keys = current_keys;
+        } else {
+            previous_keys = current_keys;
+            current_keys.fill(0);
+        }
+        had_focus_ = focused;
 
         const victory_mod_frame frame = {
             sizeof(victory_mod_frame),
@@ -720,11 +805,12 @@ public:
         };
         POINT cursor{};
         RECT client{};
-        if (desc.OutputWindow && GetForegroundWindow()==desc.OutputWindow && GetCursorPos(&cursor) &&
+        const int primary = GetSystemMetrics(SM_SWAPBUTTON) ? VK_RBUTTON : VK_LBUTTON;
+        if (focused && GetCursorPos(&cursor) &&
             ScreenToClient(desc.OutputWindow,&cursor) && GetClientRect(desc.OutputWindow,&client) &&
             client.right>0 && client.bottom>0) {
             menu::pointer_input(cursor.x*float(width_)/client.right,cursor.y*float(height_)/client.bottom,
-                frame_key_pressed(VK_LBUTTON)!=0,0,frame_key_down(VK_LBUTTON)!=0);
+                frame_key_pressed(primary)!=0,0,frame_key_down(primary)!=0);
         } else menu::pointer_input(-1,-1,false,0);
         run_frame(frame);
         ImGui::Render();
@@ -747,27 +833,23 @@ public:
             return false;
         }
         ID3D12CommandList* lists[] = {command_list_.Get()};
-        original_execute_command_lists(queue_.Get(), 1, lists);
+        queue_->ExecuteCommandLists(1, lists);
         resources.fence_value = ++next_fence_value_;
-        return SUCCEEDED(queue_->Signal(fence_.Get(), resources.fence_value));
+        submission_unsynchronized_ = FAILED(queue_->Signal(fence_.Get(), resources.fence_value));
+        return !submission_unsynchronized_;
     }
 
 private:
-    bool wait_for_frame(const FrameResources& frame) const {
-        if (!fence_ || frame.fence_value == 0 || fence_->GetCompletedValue() >= frame.fence_value) {
-            return true;
-        }
-        return SUCCEEDED(fence_->SetEventOnCompletion(frame.fence_value, fence_event_)) &&
-            WaitForSingleObject(fence_event_, 2000) == WAIT_OBJECT_0;
-    }
-
-    void wait_for_all_frames() const {
-        for (const auto& frame : frames_) {
-            wait_for_frame(frame);
-        }
+    bool wait_for_fence(UINT64 value) const {
+        if (value == 0 || fence_->GetCompletedValue() >= value) return true;
+        return SUCCEEDED(fence_->SetEventOnCompletion(value, fence_event_)) &&
+            WaitForSingleObject(fence_event_, 2000) == WAIT_OBJECT_0 && fence_->GetCompletedValue() >= value;
     }
 
     bool initialized_ = false;
+    bool had_focus_ = false;
+    bool submission_unsynchronized_ = false;
+    HWND window_ = nullptr;
     UINT width_ = 0;
     UINT height_ = 0;
     DXGI_FORMAT format_ = DXGI_FORMAT_UNKNOWN;
@@ -786,61 +868,125 @@ private:
 
 std::unique_ptr<Overlay> overlay;
 
-ComPtr<ID3D12CommandQueue> queue_for(IDXGISwapChain* swap_chain) {
-    ComPtr<ID3D12Device> swap_device;
-    ComPtr<IUnknown> swap_identity;
-    if (FAILED(swap_chain->GetDevice(IID_PPV_ARGS(&swap_device))) || FAILED(swap_device.As(&swap_identity))) {
-        return nullptr;
+void retire_overlay() {
+    if (!overlay) return;
+    if (overlay->drain()) {
+        overlay.reset();
+    } else {
+        // D3D12 requires submitted resources to stay alive until their fence completes.
+        // Leave them with the process if the GPU can no longer confirm completion.
+        (void)overlay.release();
+        ImGui::SetCurrentContext(nullptr);
+        render_disabled = true;
+        sdk_log(VICTORY_MOD_LOG_ERROR, "D3D12 fence did not complete; retaining overlay resources until process exit");
     }
-    std::scoped_lock lock(queue_mutex);
-    for (const auto& queue : direct_queues) {
-        ComPtr<ID3D12Device> queue_device;
-        ComPtr<IUnknown> queue_identity;
-        if (SUCCEEDED(queue->GetDevice(IID_PPV_ARGS(&queue_device))) &&
-            SUCCEEDED(queue_device.As(&queue_identity)) && queue_identity.Get() == swap_identity.Get()) {
-            return queue;
-        }
-    }
-    return nullptr;
 }
 
-void STDMETHODCALLTYPE hook_execute_command_lists(
-    ID3D12CommandQueue* queue,
-    UINT count,
-    ID3D12CommandList* const* lists) {
-    if (queue->GetDesc().Type == D3D12_COMMAND_LIST_TYPE_DIRECT) {
-        std::scoped_lock lock(queue_mutex);
-        const bool known = std::ranges::any_of(direct_queues, [queue](const auto& item) {
-            return item.Get() == queue;
-        });
-        if (!known) {
-            direct_queues.emplace_back(queue);
-        }
-    }
-    original_execute_command_lists(queue, count, lists);
+// DXGI owns the queue association and releases it with the swap chain.
+constexpr GUID present_queue_key{0xf057f199, 0x9600, 0x4bb7, {0xb9, 0x15, 0xd0, 0xa2, 0x04, 0x63, 0x32, 0x4b}};
+
+ComPtr<ID3D12CommandQueue> supported_queue(IUnknown* device) {
+    ComPtr<ID3D12CommandQueue> queue;
+    if (!device || FAILED(device->QueryInterface(IID_PPV_ARGS(&queue)))) return nullptr;
+    const auto desc = queue->GetDesc();
+    if (desc.Type != D3D12_COMMAND_LIST_TYPE_DIRECT || desc.NodeMask > 1) return nullptr;
+    return queue;
 }
+
+ComPtr<ID3D12CommandQueue> queue_for(IDXGISwapChain* swap_chain) {
+    ComPtr<ID3D12CommandQueue> queue;
+    UINT size = sizeof(ID3D12CommandQueue*);
+    if (FAILED(swap_chain->GetPrivateData(present_queue_key, &size, queue.GetAddressOf()))) return nullptr;
+    return queue;
+}
+
+void remember_present_queue(IDXGISwapChain* swap_chain, IUnknown* device) {
+    if (!render_disabled && swap_chain) {
+        const auto queue = supported_queue(device);
+        if (queue) swap_chain->SetPrivateDataInterface(present_queue_key, queue.Get());
+    }
+}
+
+HRESULT STDMETHODCALLTYPE hook_create_swap_chain(IDXGIFactory* factory, IUnknown* device, DXGI_SWAP_CHAIN_DESC* desc,
+    IDXGISwapChain** swap_chain) {
+    const auto result = original_create_swap_chain(factory, device, desc, swap_chain);
+    if (SUCCEEDED(result) && swap_chain) remember_present_queue(*swap_chain, device);
+    return result;
+}
+
+HRESULT STDMETHODCALLTYPE hook_create_swap_chain_for_hwnd(IDXGIFactory2* factory, IUnknown* device, HWND window,
+    const DXGI_SWAP_CHAIN_DESC1* desc, const DXGI_SWAP_CHAIN_FULLSCREEN_DESC* fullscreen, IDXGIOutput* output,
+    IDXGISwapChain1** swap_chain) {
+    const auto result = original_create_swap_chain_for_hwnd(factory, device, window, desc, fullscreen, output, swap_chain);
+    if (SUCCEEDED(result) && swap_chain) remember_present_queue(*swap_chain, device);
+    return result;
+}
+
+void render_during_present(IDXGISwapChain* swap_chain, UINT flags) {
+    const HWND title = render_title;
+    if (!title || render_disabled || resizing_buffers || (flags & (DXGI_PRESENT_TEST | DXGI_PRESENT_DO_NOT_WAIT)) ||
+        GetForegroundWindow() != title) return;
+    DXGI_SWAP_CHAIN_DESC desc{};
+    if (FAILED(swap_chain->GetDesc(&desc)) || desc.OutputWindow != title) return;
+    std::scoped_lock lock(overlay_mutex);
+    if (render_disabled || resizing_buffers || render_title != title || GetForegroundWindow() != title) return;
+
+    const auto queue = queue_for(swap_chain);
+    if (!queue) return;
+    if (overlay && !overlay->matches(swap_chain)) {
+        if (std::chrono::steady_clock::now() - last_rendered < std::chrono::seconds(1)) return;
+        retire_overlay();
+        if (render_disabled) return;
+    }
+    if (!overlay) {
+        auto candidate = std::make_unique<Overlay>();
+        if (!candidate->initialize(swap_chain, queue.Get())) {
+            render_disabled = true;
+            return;
+        }
+        overlay = std::move(candidate);
+    }
+    if (overlay->render()) {
+        last_rendered = std::chrono::steady_clock::now();
+    } else {
+        sdk_log(VICTORY_MOD_LOG_ERROR, "D3D12 overlay rendering failed");
+        render_disabled = true;
+    }
+}
+
+struct PresentScope {
+    const bool outer = depth++ == 0;
+    static inline thread_local unsigned depth = 0;
+    ~PresentScope() { --depth; }
+};
 
 HRESULT STDMETHODCALLTYPE hook_present(IDXGISwapChain* swap_chain, UINT sync_interval, UINT flags) {
-    {
-        std::scoped_lock lock(overlay_mutex);
-        if (overlay && !overlay->matches(swap_chain)) {
-            overlay.reset();
-        }
-        if (!overlay) {
-            if (auto queue = queue_for(swap_chain)) {
-                auto candidate = std::make_unique<Overlay>();
-                if (candidate->initialize(swap_chain, queue.Get())) {
-                    overlay = std::move(candidate);
-                }
-            }
-        }
-        if (overlay && !overlay->render()) {
-            sdk_log(VICTORY_MOD_LOG_ERROR, "Overlay rendering failed");
-            overlay.reset();
-        }
-    }
+    const PresentScope present;
+    if (present.outer) render_during_present(swap_chain, flags);
     return original_present(swap_chain, sync_interval, flags);
 }
+
+HRESULT STDMETHODCALLTYPE hook_present1(IDXGISwapChain1* swap_chain, UINT sync_interval, UINT flags,
+    const DXGI_PRESENT_PARAMETERS* parameters) {
+    const PresentScope present;
+    if (present.outer && (!parameters || (parameters->DirtyRectsCount == 0 && !parameters->pScrollRect && !parameters->pScrollOffset))) {
+        render_during_present(swap_chain, flags);
+    }
+    return original_present1(swap_chain, sync_interval, flags, parameters);
+}
+
+class ResizeScope {
+public:
+    explicit ResizeScope(IDXGISwapChain* swap_chain) {
+        ++resizing_buffers;
+        std::scoped_lock lock(overlay_mutex);
+        if (overlay && overlay->matches(swap_chain)) retire_overlay();
+    }
+
+    ~ResizeScope() { --resizing_buffers; }
+    ResizeScope(const ResizeScope&) = delete;
+    ResizeScope& operator=(const ResizeScope&) = delete;
+};
 
 HRESULT STDMETHODCALLTYPE hook_resize_buffers(
     IDXGISwapChain* swap_chain,
@@ -849,24 +995,30 @@ HRESULT STDMETHODCALLTYPE hook_resize_buffers(
     UINT height,
     DXGI_FORMAT format,
     UINT flags) {
-    {
-        std::scoped_lock lock(overlay_mutex);
-        if (overlay && overlay->matches(swap_chain)) {
-            overlay.reset();
-        }
-    }
+    const ResizeScope resizing(swap_chain);
     return original_resize_buffers(swap_chain, buffer_count, width, height, format, flags);
 }
 
+HRESULT STDMETHODCALLTYPE hook_resize_buffers1(IDXGISwapChain3* swap_chain, UINT buffer_count, UINT width, UINT height,
+    DXGI_FORMAT format, UINT flags, const UINT* node_masks, IUnknown* const* queues) {
+    const ResizeScope resizing(swap_chain);
+    const auto result = original_resize_buffers1(swap_chain, buffer_count, width, height, format, flags, node_masks, queues);
+    if (FAILED(result) || !queue_for(swap_chain)) return result;
+
+    // The argument list can reassign each buffer to a different present queue.
+    // Only a single queue on the default node fits the overlay's resource model.
+    auto common = buffer_count && queues && node_masks ? supported_queue(queues[0]) : nullptr;
+    for (UINT i = 0; common && i < buffer_count; ++i) {
+        if (node_masks[i] != 1 || supported_queue(queues[i]).Get() != common.Get()) common.Reset();
+    }
+    if (FAILED(swap_chain->SetPrivateDataInterface(present_queue_key, common.Get()))) render_disabled = true;
+    return result;
+}
+
 bool install_render_hooks() {
-    HMODULE d3d12 = nullptr;
-    HMODULE dxgi = nullptr;
-    while (!stopping && (!(d3d12 = GetModuleHandleW(L"d3d12.dll")) || !(dxgi = GetModuleHandleW(L"dxgi.dll")))) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(100));
-    }
-    if (stopping) {
-        return false;
-    }
+    const HMODULE d3d12 = LoadLibraryExW(L"d3d12.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    const HMODULE dxgi = LoadLibraryExW(L"dxgi.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (!d3d12 || !dxgi) return false;
 
     const auto create_device = reinterpret_cast<D3D12CreateDeviceFn>(GetProcAddress(d3d12, "D3D12CreateDevice"));
     const auto create_factory = reinterpret_cast<CreateDXGIFactory1Fn>(GetProcAddress(dxgi, "CreateDXGIFactory1"));
@@ -905,30 +1057,38 @@ bool install_render_hooks() {
     if (FAILED(swap_result)) {
         return false;
     }
+    ComPtr<IDXGISwapChain3> swap_chain3;
+    if (FAILED(swap_chain.As(&swap_chain3))) return false;
+    void** swap_vtable = *reinterpret_cast<void***>(swap_chain3.Get());
+    void** factory_vtable = *reinterpret_cast<void***>(factory.Get());
+    struct RenderHook { void* target; void* detour; void** original; };
+    const RenderHook hooks[] = {
+        {factory_vtable[10], reinterpret_cast<void*>(&hook_create_swap_chain), reinterpret_cast<void**>(&original_create_swap_chain)},
+        {factory_vtable[15], reinterpret_cast<void*>(&hook_create_swap_chain_for_hwnd), reinterpret_cast<void**>(&original_create_swap_chain_for_hwnd)},
+        {swap_vtable[8], reinterpret_cast<void*>(&hook_present), reinterpret_cast<void**>(&original_present)},
+        {swap_vtable[22], reinterpret_cast<void*>(&hook_present1), reinterpret_cast<void**>(&original_present1)},
+        {swap_vtable[13], reinterpret_cast<void*>(&hook_resize_buffers), reinterpret_cast<void**>(&original_resize_buffers)},
+        {swap_vtable[39], reinterpret_cast<void*>(&hook_resize_buffers1), reinterpret_cast<void**>(&original_resize_buffers1)},
+    };
+    size_t installed = 0;
+    for (const auto& hook : hooks) {
+        if (MH_CreateHook(hook.target, hook.detour, hook.original) != MH_OK) break;
+        ++installed;
+    }
+    if (installed == std::size(hooks)) {
+        for (const auto& hook : hooks) MH_QueueEnableHook(hook.target);
+        if (MH_ApplyQueued() == MH_OK) return true;
+    }
 
-    void** swap_vtable = *reinterpret_cast<void***>(swap_chain.Get());
-    void** queue_vtable = *reinterpret_cast<void***>(queue.Get());
-    const MH_STATUS initialized = MH_Initialize();
-    if (initialized != MH_OK && initialized != MH_ERROR_ALREADY_INITIALIZED) {
-        return false;
-    }
-    if (MH_CreateHook(swap_vtable[8], &hook_present, reinterpret_cast<void**>(&original_present)) != MH_OK ||
-        MH_CreateHook(swap_vtable[13], &hook_resize_buffers, reinterpret_cast<void**>(&original_resize_buffers)) != MH_OK ||
-        MH_CreateHook(queue_vtable[10], &hook_execute_command_lists, reinterpret_cast<void**>(&original_execute_command_lists)) != MH_OK ||
-        MH_EnableHook(MH_ALL_HOOKS) != MH_OK) {
-        return false;
-    }
-    return true;
+    render_disabled = true;
+    for (size_t i = 0; i < installed; ++i) MH_QueueDisableHook(hooks[i].target);
+    MH_ApplyQueued();
+    return false;
 }
 
 // ---------------------------------------------------------------------------
-// External window mode (when external-window.txt is in the SDK's folder).
-//
-// The overlay above draws into the title's back buffers, which frame generation's proxy swap
-// chain does not allow (the device is removed). In this mode nothing of D3D12 or DXGI is hooked:
-// the mods' frames run on this DLL's own thread, and what they draw goes to a click-through,
-// always-on-top window of our own placed over the title's window (GDI, color-keyed). The mods
-// see the same victory_mod_frame; width and height are the title window's client size.
+// The external renderer drives the mods on the SDK thread and draws into a layered window.
+// It is the packaged default and is also used when the game's present queue cannot be verified.
 // ---------------------------------------------------------------------------
 
 struct ExternalCommand {
@@ -1066,22 +1226,23 @@ LRESULT CALLBACK external_window_proc(HWND window, UINT message, WPARAM wparam, 
 struct ExternalSearch {
     HWND ours = nullptr;
     HWND best = nullptr;
-    LONG best_area = 0;
+    int64_t best_area = 0;
 };
+
+int64_t title_window_area(HWND window, HWND ours) {
+    DWORD process = 0;
+    GetWindowThreadProcessId(window, &process);
+    if (process != GetCurrentProcessId() || window == ours || !IsWindowVisible(window) || IsIconic(window) ||
+        GetAncestor(window, GA_ROOT) != window || GetWindow(window, GW_OWNER)) return 0;
+    RECT client{};
+    if (!GetClientRect(window, &client)) return 0;
+    const int64_t area = static_cast<int64_t>(client.right - client.left) * (client.bottom - client.top);
+    return area >= 320 * 200 ? area : 0;
+}
 
 BOOL CALLBACK external_enum(HWND window, LPARAM lparam) {
     auto* search = reinterpret_cast<ExternalSearch*>(lparam);
-    DWORD process = 0;
-    GetWindowThreadProcessId(window, &process);
-    if (process != GetCurrentProcessId() || window == search->ours || !IsWindowVisible(window) ||
-        GetWindow(window, GW_OWNER) != nullptr) {
-        return TRUE;
-    }
-    RECT client{};
-    if (!GetClientRect(window, &client)) {
-        return TRUE;
-    }
-    const LONG area = (client.right - client.left) * (client.bottom - client.top);
+    const int64_t area = title_window_area(window, search->ours);
     if (area > search->best_area) {
         search->best_area = area;
         search->best = window;
@@ -1089,12 +1250,12 @@ BOOL CALLBACK external_enum(HWND window, LPARAM lparam) {
     return TRUE;
 }
 
-// The title's window: this process's largest visible top-level window.
-HWND external_title_window(HWND ours) {
+HWND external_title_window(HWND ours, HWND foreground) {
+    if (title_window_area(foreground, ours)) return foreground;
     ExternalSearch search;
     search.ours = ours;
     EnumWindows(external_enum, reinterpret_cast<LPARAM>(&search));
-    return search.best_area >= 320 * 200 ? search.best : nullptr;
+    return search.best;
 }
 
 struct ExternalSurface {
@@ -1244,7 +1405,7 @@ void run_external_window() {
         return;
     }
     SetLayeredWindowAttributes(window, external_key, 0, LWA_COLORKEY);
-    sdk_log(VICTORY_MOD_LOG_INFO, "External window mode: no D3D12/DXGI hooks; the menu is drawn in a window of its own");
+    sdk_log(VICTORY_MOD_LOG_INFO, "External window mode: the menu is drawn in a window of its own");
 
     const auto helper_path = sdk_directory() / L"menu_focus.exe";
     const auto parent_id = std::to_wstring(GetCurrentProcessId());
@@ -1267,6 +1428,7 @@ void run_external_window() {
     bool announced = false;
     bool was_active = false;
     bool primary_was_down = false;
+    bool polled_press = false;
 
     while (!stopping) {
         MSG message{};
@@ -1276,29 +1438,34 @@ void run_external_window() {
         }
 
         const auto now = std::chrono::steady_clock::now();
-        if ((!title || !IsWindow(title)) && now - last_search > std::chrono::seconds(1)) {
+        const HWND foreground = GetForegroundWindow();
+        const HWND previous_title = title;
+        if (foreground != title && title_window_area(foreground, window)) {
+            title = foreground;
+        } else if (now - last_search >= std::chrono::seconds(1)) {
             last_search = now;
-            title = external_title_window(window);
-            if (title && !announced) {
-                announced = true;
-                sdk_log(VICTORY_MOD_LOG_INFO, "External window: found the title's window");
-            }
+            title = external_title_window(window, foreground);
         }
+        if (title && !announced) {
+            announced = true;
+            sdk_log(VICTORY_MOD_LOG_INFO, "External window: found the title's window");
+        }
+        const bool changed_title = title != previous_title;
 
         RECT client{};
         POINT origin{0, 0};
-        const bool have_title = title && IsWindow(title) && !IsIconic(title) && GetClientRect(title, &client) &&
+        const bool have_title = title && IsWindowVisible(title) && !IsIconic(title) && GetClientRect(title, &client) &&
             ClientToScreen(title, &origin);
         const int width = have_title ? client.right - client.left : 0;
         const int height = have_title ? client.bottom - client.top : 0;
         if (!focus_window) focus_window = FindWindowW(L"STATIC", caption.c_str());
-        const HWND foreground = GetForegroundWindow();
         const bool active = have_title && width > 0 && height > 0 && (foreground == title || foreground == window || (focus_window && foreground == focus_window));
 
         const float delta = std::clamp(std::chrono::duration<float>(now - last_frame).count(), 1.0f / 240.0f, 0.1f);
         last_frame = now;
         if (active) {
             poll_keys();
+            if (!was_active || changed_title) previous_keys = current_keys;
         } else {
             previous_keys = current_keys;
             current_keys.fill(0); // keys typed into other windows are not ours
@@ -1306,18 +1473,23 @@ void run_external_window() {
 
         const int primary_button=GetSystemMetrics(SM_SWAPBUTTON) ? VK_RBUTTON : VK_LBUTTON;
         const bool primary_down=(GetAsyncKeyState(primary_button) & 0x8000)!=0;
-        // The color-keyed area passes clicks through to the game or desktop.
-        const bool passthrough_click=(active || was_active) && primary_down && !primary_was_down;
+        // Windows sends mouse messages only for the visible pixels of a color-keyed window.
+        // Poll the button for the rest of the panel and deduplicate a late window message.
+        const bool window_click = overlay_click && !polled_press;
+        const bool passthrough_click = (active || was_active) && primary_down && !primary_was_down;
+        if (!primary_down || changed_title) polled_press = false;
+        else if (passthrough_click && !window_click) polled_press = true;
         was_active=active;
         primary_was_down=primary_down;
-        if (!focus_window || foreground!=focus_window) focus_key_presses.fill(0);
-        POINT cursor=click_screen;
-        const bool have_cursor=overlay_click || GetCursorPos(&cursor)!=FALSE;
-        const int ticks=overlay_wheel/WHEEL_DELTA;
+        if (!active || changed_title || !focus_window || foreground!=focus_window) focus_key_presses.fill(0);
+        POINT cursor = click_screen;
+        const bool have_cursor = window_click || GetCursorPos(&cursor)!=FALSE;
+        const int ticks = active && !changed_title ? overlay_wheel/WHEEL_DELTA : 0;
         overlay_wheel%=WHEEL_DELTA;
-        if(have_cursor && (active || (width>0 && height>0 && passthrough_click)))
+        if (!active || changed_title) overlay_wheel = 0;
+        if (!changed_title && have_cursor && (active || (have_title && passthrough_click)))
             menu::pointer_input(float(cursor.x-origin.x),float(cursor.y-origin.y),
-                overlay_click || passthrough_click,ticks,active && primary_down,!overlay_click);
+                (active && window_click) || passthrough_click,ticks,active && primary_down,!active);
         else menu::pointer_input(-1,-1,false,0);
         overlay_click=false;
         external_commands.clear();
@@ -1334,6 +1506,7 @@ void run_external_window() {
         };
         {
             std::scoped_lock lock(overlay_mutex); // nothing else takes it in this mode; run_frame expects it
+            frame_input_window = active ? foreground : nullptr;
             run_frame(frame);
         }
         focus_key_presses.fill(0);
@@ -1401,33 +1574,54 @@ bool external_window_wanted() {
     return std::filesystem::exists(sdk_directory() / L"external-window.txt", error);
 }
 
+void monitor_render_window() {
+    using Clock = std::chrono::steady_clock;
+    auto watched_since = Clock::now();
+    while (!stopping && !render_disabled) {
+        const HWND foreground = GetForegroundWindow();
+        const HWND title = title_window_area(foreground, nullptr) ? foreground : nullptr;
+        const auto now = Clock::now();
+        {
+            std::scoped_lock lock(overlay_mutex);
+            if (render_title != title) {
+                render_title = title;
+                watched_since = now;
+                if (overlay) {
+                    overlay->clear_focus();
+                    if ((title && overlay->window() != title) || !IsWindowVisible(overlay->window())) retire_overlay();
+                }
+                previous_keys.fill(0);
+                current_keys.fill(0);
+                menu::pointer_input(-1, -1, false, 0);
+            }
+            if (title && now - std::max(watched_since, last_rendered) >= std::chrono::seconds(3)) break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    }
+    render_disabled = true;
+    std::scoped_lock lock(overlay_mutex);
+    render_title = nullptr;
+    retire_overlay();
+}
+
 DWORD WINAPI start(LPVOID) {
     sdk_log(VICTORY_MOD_LOG_INFO, "Victory Mod SDK host starting");
-    if (external_window_wanted()) {
-        const MH_STATUS initialized = MH_Initialize();
-        if (initialized != MH_OK && initialized != MH_ERROR_ALREADY_INITIALIZED) {
-            sdk_log(VICTORY_MOD_LOG_ERROR, "Could not initialize MinHook");
-            return 1;
-        }
-        updater.configure(sdk_directory(),host_module);
-        menu::configure_updates(TRAINER_VERSION,[]{updater.start(true);});
-        load_mods();
-        sdk_log(VICTORY_MOD_LOG_INFO, "Victory Mod SDK host ready");
-        run_external_window();
-        return 0;
-    }
-    if (!install_render_hooks()) {
-        sdk_log(VICTORY_MOD_LOG_ERROR, "Could not install D3D12/DXGI hooks");
+    const MH_STATUS initialized = MH_Initialize();
+    if (initialized != MH_OK && initialized != MH_ERROR_ALREADY_INITIALIZED) {
+        sdk_log(VICTORY_MOD_LOG_ERROR, "Could not initialize MinHook");
         return 1;
     }
-    {
-        // The render thread walks the mods and the menu under this lock.
-        std::scoped_lock lock(overlay_mutex);
-        updater.configure(sdk_directory(),host_module);
-        menu::configure_updates(TRAINER_VERSION,[]{updater.start(true);});
-        load_mods();
-    }
+    const bool external_requested = external_window_wanted();
+    const bool render_hooks_installed = !external_requested && install_render_hooks();
+    updater.configure(sdk_directory(),host_module);
+    menu::configure_updates(TRAINER_VERSION,[]{updater.start(true);});
+    load_mods();
     sdk_log(VICTORY_MOD_LOG_INFO, "Victory Mod SDK host ready");
+    if (render_hooks_installed) monitor_render_window();
+    if (!stopping) {
+        if (!external_requested) sdk_log(VICTORY_MOD_LOG_INFO, "Verified D3D12 presentation unavailable; using external window");
+        run_external_window();
+    }
     return 0;
 }
 
@@ -1457,11 +1651,16 @@ bool write_memory(uintptr_t address, const void* data, size_t size) {
 
 bool install_hook(void* target, void* detour, void** original) {
     // The SDK's own hooks belong to no mod: they stay when a mod is reloaded.
-    std::vector<void*>* const sink = hook_sink;
-    hook_sink = nullptr;
-    const bool installed = sdk_install_hook(target, detour, original) != 0;
-    hook_sink = sink;
-    return installed;
+    return install_detour(target, detour, original);
+}
+
+void fault_mod(void* owner) noexcept {
+    for (auto& mod : mods) {
+        if (mod.module == owner) {
+            disable_mod(mod);
+            return;
+        }
+    }
 }
 
 void enter_mod(void* owner) {
