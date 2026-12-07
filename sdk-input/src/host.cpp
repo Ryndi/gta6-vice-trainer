@@ -1410,21 +1410,18 @@ void run_external_window() {
     const auto helper_path = sdk_directory() / L"menu_focus.exe";
     const auto parent_id = std::to_wstring(GetCurrentProcessId());
     const auto caption = L"Darner menu input " + parent_id;
-    std::wstring command = L"\"" + helper_path.wstring() + L"\" " + parent_id;
-    STARTUPINFOW startup{sizeof(startup)};
-    PROCESS_INFORMATION helper{};
-    if (CreateProcessW(helper_path.c_str(), command.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &startup, &helper)) {
-        CloseHandle(helper.hThread);
-        CloseHandle(helper.hProcess);
-    }
+    bool focus_helper_started = false;
     HWND focus_window = nullptr;
     ExternalSurface surface;
     HWND title = nullptr;
     bool shown = false;
     uint64_t last_hash = 0;
     RECT last_place{};
+    int last_title_width = 0;
+    int last_title_height = 0;
     auto last_frame = std::chrono::steady_clock::now();
     auto last_search = last_frame - std::chrono::seconds(10);
+    auto title_settled_at = last_frame;
     bool announced = false;
     bool was_active = false;
     bool primary_was_down = false;
@@ -1458,7 +1455,25 @@ void run_external_window() {
             ClientToScreen(title, &origin);
         const int width = have_title ? client.right - client.left : 0;
         const int height = have_title ? client.bottom - client.top : 0;
-        if (!focus_window) focus_window = FindWindowW(L"STATIC", caption.c_str());
+        if (changed_title || width != last_title_width || height != last_title_height) {
+            last_title_width = width;
+            last_title_height = height;
+            title_settled_at = now;
+        }
+        if (menu::is_open() && !focus_helper_started) {
+            focus_helper_started = true;
+            std::wstring command = L"\"" + helper_path.wstring() + L"\" " + parent_id;
+            STARTUPINFOW startup{sizeof(startup)};
+            startup.dwFlags = STARTF_USESHOWWINDOW;
+            startup.wShowWindow = SW_HIDE;
+            PROCESS_INFORMATION helper{};
+            if (CreateProcessW(helper_path.c_str(), command.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW,
+                nullptr, nullptr, &startup, &helper)) {
+                CloseHandle(helper.hThread);
+                CloseHandle(helper.hProcess);
+            }
+        }
+        if (!focus_window && focus_helper_started) focus_window = FindWindowW(L"STATIC", caption.c_str());
         const bool active = have_title && width > 0 && height > 0 && (foreground == title || foreground == window || (focus_window && foreground == focus_window));
 
         const float delta = std::clamp(std::chrono::duration<float>(now - last_frame).count(), 1.0f / 240.0f, 0.1f);
@@ -1535,7 +1550,8 @@ void run_external_window() {
             PostMessageW(focus_window, WM_APP + 1, reinterpret_cast<WPARAM>(title), 0);
         }
         RECT bounds{};
-        const bool drawable = active && !external_commands.empty() && external_surface_fit(&surface, width, height);
+        const bool startup_settled = menu::is_open() || (have_title && now - title_settled_at >= std::chrono::milliseconds(2500));
+        const bool drawable = active && startup_settled && !external_commands.empty() && external_surface_fit(&surface, width, height);
         if (drawable) {
             bounds = external_bounds(surface);
         }
@@ -1553,12 +1569,13 @@ void run_external_window() {
                 external_repaint = false;
                 external_render(surface, bounds);
                 SetWindowPos(window, HWND_TOPMOST, place.left, place.top, place.right - place.left, place.bottom - place.top,
-                    SWP_NOACTIVATE | SWP_SHOWWINDOW);
+                    SWP_NOACTIVATE);
                 if (HDC target = GetDC(window)) {
                     BitBlt(target, 0, 0, place.right - place.left, place.bottom - place.top, external_dc, bounds.left,
                         bounds.top, SRCCOPY);
                     ReleaseDC(window, target);
                 }
+                if (!shown) ShowWindow(window, SW_SHOWNOACTIVATE);
                 shown = true;
                 last_hash = hash;
                 last_place = place;
