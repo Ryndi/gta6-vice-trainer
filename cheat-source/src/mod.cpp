@@ -159,8 +159,8 @@ bool valid_position(const victory_vec3& position) {
     return std::isfinite(position.x) && std::isfinite(position.y) && std::isfinite(position.z);
 }
 
-constexpr float waypoint_retry_delay = 5.0f;
-constexpr float waypoint_confirm_timeout = 3.0f;
+constexpr float waypoint_retry_delay = 1.5f;
+constexpr float waypoint_confirm_timeout = 1.5f;
 float waypoint_retry_remaining = 0.0f;
 float waypoint_confirm_remaining = 0.0f;
 victory_vec3 waypoint_target{};
