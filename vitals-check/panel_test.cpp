@@ -72,6 +72,17 @@ static void interactions() {
     menu::pointer_input(-1,-1,false,0,false);tick();
     menu::pointer_input(200,200,false,0,true);tick();
     if(panelLeft!=0 || panelTop!=0)std::exit(25);
+    for(const auto& target:menu::targets) if(target.kind==menu::Hit::Activate) {
+        menu::pointer_input(target.x+2,target.y+2,true,0,false,true);
+        break;
+    }
+    tick();if(!menu::open || activations!=1)std::exit(48);
+    menu::pointer_input(-8,20,true,0,false,true);tick();
+    if(menu::open)std::exit(46);
+    pressedKey=VK_F5;tick();
+    menu::capture_binding="menu.toggle";
+    hit(menu::Hit::Close,0,0);tick();
+    if(menu::open || !menu::capture_binding.empty())std::exit(47);
 }
 static void preferences_interactions() {
     auto fixture=std::filesystem::temp_directory_path()/(L"vice-trainer-panel-"+std::to_wstring(GetCurrentProcessId()));

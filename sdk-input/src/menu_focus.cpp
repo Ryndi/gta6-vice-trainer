@@ -21,11 +21,13 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR args, int) {
                 GetWindowThreadProcessId(title, &owner);
                 if (owner == parent) SetForegroundWindow(title);
                 ShowWindow(window, SW_HIDE);
-            } else if (msg.message==WM_MOUSEWHEEL) {
+            } else if (msg.hwnd==window && (msg.message==WM_MOUSEWHEEL ||
+                ((msg.message==WM_KEYDOWN || msg.message==WM_SYSKEYDOWN) && !(msg.lParam & (1L << 30))))) {
                 HWND overlay=FindWindowW(L"Gta6ModSdkExternalWindow",L"gta6-mod-sdk");
                 DWORD owner=0;
                 GetWindowThreadProcessId(overlay,&owner);
-                if(owner==parent) PostMessageW(overlay,WM_MOUSEWHEEL,msg.wParam,msg.lParam);
+                if(owner==parent) PostMessageW(overlay,
+                    msg.message==WM_MOUSEWHEEL ? WM_MOUSEWHEEL : WM_APP + 2,msg.wParam,msg.lParam);
             } else {
                 TranslateMessage(&msg);
                 DispatchMessageW(&msg);

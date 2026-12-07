@@ -70,7 +70,7 @@ struct Hit {
 std::vector<Hit> targets;
 uint32_t hit_generation{}, hit_width{}, hit_height{};
 float pointer_x=-1, pointer_y=-1;
-bool pointer_click=false, pointer_down=false;
+bool pointer_click=false, pointer_down=false, pointer_close_only=false;
 int wheel_steps=0;
 struct PanelPosition {
     float x=0, y=0;
@@ -709,8 +709,9 @@ void show_update(const update_feed::Event& event,bool manual) {
     }
 }
 
-void pointer_input(float x, float y, bool click, int wheel, bool down) {
+void pointer_input(float x, float y, bool click, int wheel, bool down, bool close_only) {
     pointer_x=x; pointer_y=y; pointer_click=click; wheel_steps=wheel; pointer_down=down;
+    pointer_close_only=close_only;
 }
 
 bool is_open() { return open; }
@@ -732,10 +733,35 @@ void frame(const victory_mod_frame* frame) {
     const bool capturing=!capture_binding.empty();
     if(capturing) capture_key(frame);
     const auto pressed=[&](ControlIndex key){return !capturing && frame->key_pressed(preferences.key(key));};
-    if (pressed(Toggle) || (!capturing && frame->key_down(VK_CONTROL) && frame->key_pressed(VK_F5))) {
-        open = !open;
+    auto reset_interaction = [] {
         targets.clear(); horizontal={}; vertical={};
+        panel_bounds={};
         panel_width_floor = 0.0f;
+        panel_position.dragging=false;
+    };
+    auto close_panel = [&] {
+        open=false;
+        capture_binding.clear();
+        reset_interaction();
+    };
+    if (pressed(Toggle) || (!capturing && frame->key_down(VK_CONTROL) && frame->key_pressed(VK_F5))) {
+        if(open) {
+            close_panel();
+            return;
+        }
+        open=true;
+        reset_interaction();
+    }
+    const bool pointer_matches_layout=hit_generation==generation &&
+        frame->width==hit_width && frame->height==hit_height;
+    if(open && pointer_click && pointer_matches_layout && !panel_position.dragging && panel_bounds.w>0) {
+        const bool close_button=std::ranges::any_of(targets,[](const Hit& hit) {
+            return hit.kind==Hit::Close && hit.contains(pointer_x,pointer_y);
+        });
+        if(close_button || (preferences.close_on_outside_click && !panel_bounds.contains(pointer_x,pointer_y))) {
+            close_panel();
+            return;
+        }
     }
     faulted_owner = nullptr;
     if(!capturing && (!open || !settings_visible())) {
@@ -806,14 +832,11 @@ void frame(const victory_mod_frame* frame) {
         int step=axis_input(frame,vertical,preferences.key(Up),preferences.key(Down),&held);
         bool activate=false;
         int adjust=0;
-        if(!panel_position.dragging && hit_generation==generation && frame->width==hit_width && frame->height==hit_height) {
-            bool hit_any=false;
+        if(!panel_position.dragging && pointer_matches_layout) {
             for(auto h=targets.rbegin();h!=targets.rend();++h) {
                 if(!h->contains(pointer_x,pointer_y))continue;
-                hit_any=true;
                 if(wheel_steps)step=wheel_steps>0 ? -1 : 1;
-                if(!pointer_click)break;
-                if(h->kind==Hit::Close){ open=false; targets.clear(); return; }
+                if(!pointer_click || pointer_close_only || h->kind==Hit::Close)break;
                 if(h->kind==Hit::Drag) {
                     panel_position.grab_x=pointer_x-h->x;
                     panel_position.grab_y=pointer_y-h->y;
@@ -827,11 +850,6 @@ void frame(const victory_mod_frame* frame) {
                 else if(h->kind==Hit::Adjust)adjust=h->argument;
                 else activate=true;
                 break;
-            }
-            if(!hit_any && pointer_click && !capturing && preferences.close_on_outside_click &&
-                pointer_x >= 0 && pointer_y >= 0 && panel_bounds.w > 0 && panel_bounds.h > 0 &&
-                !panel_bounds.contains(pointer_x,pointer_y)) {
-                open=false; targets.clear(); return;
             }
         }
         if (step<0) {

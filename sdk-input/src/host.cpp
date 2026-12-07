@@ -46,6 +46,7 @@ std::mutex log_mutex;
 std::atomic_bool stopping = false;
 std::array<uint8_t, 256> current_keys{};
 std::array<uint8_t, 256> previous_keys{};
+std::array<uint8_t, 256> focus_key_presses{};
 update_runner::Runner updater;
 
 struct LoadedMod {
@@ -537,7 +538,8 @@ int VICTORY_MOD_CALL frame_key_down(uint32_t virtual_key) {
 }
 
 int VICTORY_MOD_CALL frame_key_pressed(uint32_t virtual_key) {
-    return virtual_key < current_keys.size() && current_keys[virtual_key] && !previous_keys[virtual_key] ? 1 : 0;
+    return virtual_key < current_keys.size() && !previous_keys[virtual_key] &&
+        (current_keys[virtual_key] || focus_key_presses[virtual_key]) ? 1 : 0;
 }
 
 void poll_keys() {
@@ -1050,6 +1052,10 @@ LRESULT CALLBACK external_window_proc(HWND window, UINT message, WPARAM wparam, 
     case WM_MOUSEWHEEL:
         if (interactive_overlay) overlay_wheel+=GET_WHEEL_DELTA_WPARAM(wparam);
         return 0;
+    case WM_APP + 2:
+        if (interactive_overlay && wparam < focus_key_presses.size())
+            focus_key_presses[wparam]=1;
+        return 0;
     case WM_NCHITTEST:
         return interactive_overlay ? HTCLIENT : HTTRANSPARENT;
     default:
@@ -1259,6 +1265,8 @@ void run_external_window() {
     auto last_frame = std::chrono::steady_clock::now();
     auto last_search = last_frame - std::chrono::seconds(10);
     bool announced = false;
+    bool was_active = false;
+    bool primary_was_down = false;
 
     while (!stopping) {
         MSG message{};
@@ -1296,14 +1304,20 @@ void run_external_window() {
             current_keys.fill(0); // keys typed into other windows are not ours
         }
 
-        POINT cursor{};
-        const bool have_cursor=GetCursorPos(&cursor)!=FALSE;
-        if(overlay_click)cursor=click_screen;
+        const int primary_button=GetSystemMetrics(SM_SWAPBUTTON) ? VK_RBUTTON : VK_LBUTTON;
+        const bool primary_down=(GetAsyncKeyState(primary_button) & 0x8000)!=0;
+        // The color-keyed area passes clicks through to the game or desktop.
+        const bool passthrough_click=(active || was_active) && primary_down && !primary_was_down;
+        was_active=active;
+        primary_was_down=primary_down;
+        if (!focus_window || foreground!=focus_window) focus_key_presses.fill(0);
+        POINT cursor=click_screen;
+        const bool have_cursor=overlay_click || GetCursorPos(&cursor)!=FALSE;
         const int ticks=overlay_wheel/WHEEL_DELTA;
         overlay_wheel%=WHEEL_DELTA;
-        if(active && have_cursor)
-            menu::pointer_input(float(cursor.x-origin.x),float(cursor.y-origin.y),overlay_click,ticks,
-                frame_key_down(VK_LBUTTON)!=0);
+        if(have_cursor && (active || (width>0 && height>0 && passthrough_click)))
+            menu::pointer_input(float(cursor.x-origin.x),float(cursor.y-origin.y),
+                overlay_click || passthrough_click,ticks,active && primary_down,!overlay_click);
         else menu::pointer_input(-1,-1,false,0);
         overlay_click=false;
         external_commands.clear();
@@ -1322,6 +1336,7 @@ void run_external_window() {
             std::scoped_lock lock(overlay_mutex); // nothing else takes it in this mode; run_frame expects it
             run_frame(frame);
         }
+        focus_key_presses.fill(0);
 
         const bool interactive=active && menu::is_open();
         const int transparency=interactive ? menu::transparency_percent() : 0;
