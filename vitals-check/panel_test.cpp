@@ -168,10 +168,19 @@ static void preferences_interactions() {
     capture_updates=true;
     tick();
     capture_updates=false;
-    if(displayed("Installed v0.14.2")) std::exit(41);
+    if(displayed("Trainer menu") || displayed("Installed v0.14.2")) std::exit(41);
     tick('P');
     menu::selected=3;
-    tick(VK_RIGHT);
+    tick(VK_RIGHT); // HideVersionAfterLoad
+    tick('P');
+    update_text.clear();
+    capture_updates=true;
+    tick();
+    capture_updates=false;
+    if(!displayed("Trainer menu") || displayed("Installed v0.14.2")) std::exit(45);
+    tick('P');
+    menu::selected=3;
+    tick(VK_RIGHT); // Always
     tick('P');
     update_text.clear();
     capture_updates=true;

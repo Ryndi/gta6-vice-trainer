@@ -530,7 +530,7 @@ void VICTORY_MOD_CALL setting_activate(void* user) {
         save_preferences(std::move(next));
     } else if(row.id=="version_display") {
         auto next=preferences;
-        const int mode=(static_cast<int>(next.version_display)+1)%3;
+        const int mode=(static_cast<int>(next.version_display)+1)%4;
         next.version_display=static_cast<VersionDisplay>(mode);
         save_preferences(std::move(next));
     } else if(row.id=="update") {
@@ -561,8 +561,8 @@ void VICTORY_MOD_CALL setting_adjust(void* user,int direction,int,int repeat) {
     if(row.id=="version_display") {
         if(repeat) return;
         auto next=preferences;
-        const int step=direction<0 ? 2 : 1;
-        next.version_display=static_cast<VersionDisplay>((static_cast<int>(next.version_display)+step)%3);
+        const int step=direction<0 ? 3 : 1;
+        next.version_display=static_cast<VersionDisplay>((static_cast<int>(next.version_display)+step)%4);
         save_preferences(std::move(next));
         return;
     }
@@ -578,7 +578,8 @@ void VICTORY_MOD_CALL setting_value(void* user,char* out,size_t n) {
         std::snprintf(out,n,"%s",translate(preferences.close_on_outside_click ? "Açık" : "Kapalı"));
     } else if(row.id=="version_display") {
         const char* mode="Sadece açılışta";
-        if(preferences.version_display==VersionDisplay::Always) mode="Her zaman";
+        if(preferences.version_display==VersionDisplay::HideVersionAfterLoad) mode="Sürümü açılışta gizle";
+        else if(preferences.version_display==VersionDisplay::Always) mode="Her zaman";
         else if(preferences.version_display==VersionDisplay::Off) mode="Kapalı";
         std::snprintf(out,n,"%s",translate(mode));
     } else {
@@ -607,7 +608,7 @@ void VICTORY_MOD_CALL api_add_settings(const int* current_page,int settings_page
     add("Dil","language","Menü dilini Türkçe ve İngilizce arasında değiştirir.");
     add("Menü saydamlığı","opacity","Menü arka planının saydamlığını ayarlar.");
     add("Dışarı tıklayınca kapat","close_on_outside","Menü dışına tıklandığında trainer penceresini kapatır.");
-    add("Sol altta sürüm bilgisi","version_display","Kapalıyken sol alttaki kurulu sürüm yazısının ne zaman görüneceğini seçer.");
+    add("Sol alt bilgi yazısı","version_display","Menü kapalıyken sol alttaki mod menüsü ve sürüm yazısının görünümünü seçer.");
     add("Tuşları sıfırla","reset","Menü tuşlarını varsayılana döndürür ve işlem kısayollarını kaldırır.");
     if(request_update) add("Güncellemeyi indir","update","Yeni sürüm varsa indirir. Kurulum oyun kapandıktan sonra yapılır.");
     for(auto control : controls) add(control.label,control.id,"Seç ve yeni tuşa bas.");
@@ -755,12 +756,16 @@ void frame(const victory_mod_frame* frame) {
         panel_position.placed=true;
     }
     if (!open) {
-        auto shortcut=key_name(preferences.key(Toggle))+"  "+translate("Mod menüsü");
-        const bool show_version=!installed_version.empty() &&
-            (preferences.version_display==VersionDisplay::Always ||
-            (preferences.version_display==VersionDisplay::StartupOnly && !game_loaded));
-        if(show_version) shortcut+="  |  "+std::string(translate("Kurulu"))+" v"+installed_version;
-        draw_text(frame, 24.0f, static_cast<float>(frame->height) - 36.0f, 18.0f, 0xA7B0C0FF, shortcut.c_str());
+        const bool show_bar=preferences.version_display==VersionDisplay::Always ||
+            preferences.version_display==VersionDisplay::HideVersionAfterLoad ||
+            (preferences.version_display==VersionDisplay::StartupOnly && !game_loaded);
+        if(show_bar) {
+            auto shortcut=key_name(preferences.key(Toggle))+"  "+translate("Mod menüsü");
+            const bool show_version=!installed_version.empty() &&
+                (preferences.version_display==VersionDisplay::Always || !game_loaded);
+            if(show_version) shortcut+="  |  "+std::string(translate("Kurulu"))+" v"+installed_version;
+            draw_text(frame, 24.0f, static_cast<float>(frame->height) - 36.0f, 18.0f, 0xA7B0C0FF, shortcut.c_str());
+        }
         return;
     }
 

@@ -114,7 +114,7 @@ gta6-vice-trainer/
   - Hem `Cüzdana para ekle` (`cash`) hem `Depoya para ekle` (`stash`) en fazla `20.000` bakiyeye çıkabilir; menüdeki seçilebilir miktar kalan boşluğa (`20.000 - mevcut bakiye`) göre dinamik olarak daraltılır ve `wallet.cpp` içindeki `max_wallet_cash = 20000LL` sınırı bellek yazımını da korur. **Banka (`bank`)** bu sınıra tabi değildir.
 - **Menü Davranış Varsayılanları (`2026-12-07`):**
   - `Dışarı tıklayınca kapat` (`close_on_outside`) varsayılan **Açık**.
-  - `Sol altta sürüm bilgisi` (`version_display`) varsayılan **Sadece açılışta** (oyundan `weapon_count() > 0` gelene kadar gösterilir, sonra silinir).
+  - `Sol alt bilgi yazısı` (`version_display`) varsayılan **Sadece açılışta** (açılışta `F5 Mod menüsü | Kurulu v...` gösterilir, oyundan `weapon_count() > 0` gelince tamamı gizlenir; ayrıca `Sürümü açılışta gizle`, `Her zaman` ve `Kapalı` seçenekleri bulunur).
 - **CMake Üreteci (`2026-12-07`):** Bu makinede Visual Studio 2026 kurulu olduğu için `scripts/build.ps1` çağrısında `-Generator "Visual Studio 18 2026"` kullanılmalıdır (varsayılan `"Visual Studio 17 2022"` değildir).
 
 ### 3.2 Reddedilen veya Yapılmaması Gereken Şeyler
@@ -151,8 +151,8 @@ gta6-vice-trainer/
 - **`2026-12-07` — Sürüm artışı ve release sadeleştirmesi (commit `5dc18fc`, `f933a12`)**
   - **Ne yapıldı:** `scripts/next-version.py` `patch >= 9` durumunda `minor + 1, 0` (`0.14.9` → `0.15.0`) üretecek şekilde güncellendi. `.github/workflows/release.yml` içinden özel `-source.zip` üretimi ve release'e eklenmesi kaldırıldı.
   - **Etkilenen dosyalar:** `scripts/next-version.py`, `.github/workflows/release.yml`.
-- **`2026-12-07` — Dışarı tıklayınca kapatma ve açılışta sürüm gizleme (commit `be3d4c8`)**
-  - **Ne yapıldı:** Panel sınırları (`panel_bounds`) dışına tıklandığında menüyü kapatan `Dışarı tıklayınca kapat` ayarı (varsayılan Açık) ve `game::api()->weapon_count() > 0` durumuna bağlı `Sol altta sürüm bilgisi` (`Sadece açılışta` / `Her zaman` / `Kapalı`, varsayılan `Sadece açılışta`) ayarı eklendi.
+- **`2026-12-07` — Dışarı tıklayınca kapatma ve sol alt bilgi çubuğu modları (commit `be3d4c8` ve sonrası)**
+  - **Ne yapıldı:** Panel sınırları (`panel_bounds`) dışına tıklandığında menüyü kapatan `Dışarı tıklayınca kapat` ayarı (varsayılan Açık) ve `game::api()->weapon_count() > 0` durumuna bağlı `Sol alt bilgi yazısı` (`Sadece açılışta` / `Sürümü açılışta gizle` / `Her zaman` / `Kapalı`, varsayılan `Sadece açılışta`) eklendi; artık `Mod menüsü` ve `Kurulu v...` yazılarının ikisi birden yönetiliyor.
   - **Etkilenen dosyalar:** `sdk-input/src/menu_preferences.h`, `sdk-input/src/host.h`, `sdk-input/src/host.cpp`, `sdk-input/src/menu.cpp`, `sdk-input/src/trainer_english.inc`, `vitals-check/panel_test.cpp`.
 - **`2026-12-07` — Cüzdan ve depo için 20.000 dinamik sınır (commit `f5e71eb`)**
   - **Ne yapıldı:** `cash` ve `stash` için `20.000` tavanı ve kalan boşluğa (`20.000 - bakiye`) göre uyumlu miktar seçimi eklendi; `wallet.cpp` içindeki `add_currency_balance` da `20.000` tavanını uygular.

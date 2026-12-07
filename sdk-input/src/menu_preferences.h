@@ -27,7 +27,7 @@ inline bool allowed(unsigned key) {
         key!=VK_LMENU && key!=VK_RMENU;
 }
 
-enum class VersionDisplay : int { StartupOnly = 0, Always = 1, Off = 2 };
+enum class VersionDisplay : int { StartupOnly = 0, HideVersionAfterLoad = 1, Always = 2, Off = 3 };
 
 struct Preferences {
     bool english=true;
@@ -69,7 +69,8 @@ inline Preferences load(const std::filesystem::path& path) {
         if(id=="language") { prefs.english=text=="en"; continue; }
         if(id=="close_on_outside") { prefs.close_on_outside_click=text!="0" && text!="false"; continue; }
         if(id=="version_display") {
-            if(text=="always") prefs.version_display=VersionDisplay::Always;
+            if(text=="hint_only") prefs.version_display=VersionDisplay::HideVersionAfterLoad;
+            else if(text=="always") prefs.version_display=VersionDisplay::Always;
             else if(text=="off") prefs.version_display=VersionDisplay::Off;
             else prefs.version_display=VersionDisplay::StartupOnly;
             continue;
@@ -119,8 +120,9 @@ inline bool save(const std::filesystem::path& path,const Preferences& prefs) {
     output << "language=" << (prefs.english ? "en" : "tr") << '\n';
     output << "transparency=" << prefs.transparency << '\n';
     output << "close_on_outside=" << (prefs.close_on_outside_click ? "1" : "0") << '\n';
-    output << "version_display=" << (prefs.version_display == VersionDisplay::Always ? "always"
-        : (prefs.version_display == VersionDisplay::Off ? "off" : "startup")) << '\n';
+    output << "version_display=" << (prefs.version_display == VersionDisplay::HideVersionAfterLoad ? "hint_only"
+        : (prefs.version_display == VersionDisplay::Always ? "always"
+        : (prefs.version_display == VersionDisplay::Off ? "off" : "startup"))) << '\n';
     for(const auto& [id,key] : prefs.keys) output << id << '=' << key << '\n';
     output.close();
     if(output && MoveFileExW(temporary.c_str(),path.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH)) return true;
