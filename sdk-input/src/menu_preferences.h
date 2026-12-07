@@ -20,7 +20,16 @@ inline constexpr Control controls[] = {
     {"menu.activate","Seçili işlemi uygula",VK_RETURN}, {"menu.large_step","Büyük adım",VK_SHIFT},
 };
 
-inline bool allowed(unsigned key) {
+inline constexpr unsigned ModCtrl = 0x100u;
+inline constexpr unsigned ModShift = 0x200u;
+inline constexpr unsigned ModAlt = 0x400u;
+inline constexpr unsigned ModMask = ModCtrl | ModShift | ModAlt;
+inline constexpr unsigned base_key(unsigned encoded) { return encoded & 0xFFu; }
+inline constexpr unsigned modifiers(unsigned encoded) { return encoded & ModMask; }
+
+inline bool allowed(unsigned encoded) {
+    if ((encoded & ~(0xFFu | ModMask)) != 0) return false;
+    const unsigned key = base_key(encoded);
     return (key==VK_MBUTTON || key==VK_XBUTTON1 || key==VK_XBUTTON2 || (key>=VK_BACK && key<255)) &&
         key!=VK_ESCAPE && key!=VK_BACK && key!=VK_F9 &&
         key!=VK_LSHIFT && key!=VK_RSHIFT && key!=VK_LCONTROL && key!=VK_RCONTROL &&
@@ -33,6 +42,7 @@ struct Preferences {
     bool english=true;
     int transparency=0;
     bool close_on_outside_click=true;
+    bool spam_protection=true;
     VersionDisplay version_display=VersionDisplay::StartupOnly;
     std::map<std::string,unsigned,std::less<>> keys;
 
@@ -68,6 +78,7 @@ inline Preferences load(const std::filesystem::path& path) {
         const auto text=line.substr(split+1);
         if(id=="language") { prefs.english=text=="en"; continue; }
         if(id=="close_on_outside") { prefs.close_on_outside_click=text!="0" && text!="false"; continue; }
+        if(id=="spam_protection") { prefs.spam_protection=text!="0" && text!="false"; continue; }
         if(id=="version_display") {
             if(text=="hint_only") prefs.version_display=VersionDisplay::HideVersionAfterLoad;
             else if(text=="always") prefs.version_display=VersionDisplay::Always;
@@ -93,14 +104,15 @@ inline Preferences load(const std::filesystem::path& path) {
         if(error==std::errc{} && end==text.data()+text.size() &&
             (allowed(key) || (key==0 && id.starts_with("action.")))) prefs.keys[id]=key;
     }
-    std::array<bool,256> used{};
+    std::array<bool,2048> used{};
     for(const auto& [id,key] : prefs.keys) {
         if(!key) continue;
-        if(used[key]) {
+        if(key>=used.size() || used[key]) {
             Preferences defaults;
             defaults.english=prefs.english;
             defaults.transparency=prefs.transparency;
             defaults.close_on_outside_click=prefs.close_on_outside_click;
+            defaults.spam_protection=prefs.spam_protection;
             defaults.version_display=prefs.version_display;
             return defaults;
         }
@@ -120,6 +132,7 @@ inline bool save(const std::filesystem::path& path,const Preferences& prefs) {
     output << "language=" << (prefs.english ? "en" : "tr") << '\n';
     output << "transparency=" << prefs.transparency << '\n';
     output << "close_on_outside=" << (prefs.close_on_outside_click ? "1" : "0") << '\n';
+    output << "spam_protection=" << (prefs.spam_protection ? "1" : "0") << '\n';
     output << "version_display=" << (prefs.version_display == VersionDisplay::HideVersionAfterLoad ? "hint_only"
         : (prefs.version_display == VersionDisplay::Always ? "always"
         : (prefs.version_display == VersionDisplay::Off ? "off" : "startup"))) << '\n';

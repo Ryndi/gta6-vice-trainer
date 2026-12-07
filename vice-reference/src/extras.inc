@@ -18,12 +18,15 @@ struct QueuedAction {
 };
 std::deque<QueuedAction> commandQueue;
 std::mutex commandMutex;
+std::atomic<bool> spamProtection{true};
 
 bool enqueueAction(int encoded) {
     std::lock_guard<std::mutex> lock(commandMutex);
     if (commandQueue.size() >= maxQueueSize) return false;
-    for (const auto& entry : commandQueue) {
-        if (entry.encoded == encoded) return false;
+    if (spamProtection.load(std::memory_order_relaxed)) {
+        for (const auto& entry : commandQueue) {
+            if (entry.encoded == encoded) return false;
+        }
     }
     commandQueue.push_back({encoded, GetTickCount64()});
     return true;
@@ -325,7 +328,7 @@ int apply(Id id,int opt,Ped p) {
         return observe_vehicle(v,{speed,0,0,0});}
     case Stop: VEHICLE::SET_VEHICLE_FORWARD_SPEED(v,0.f,FALSE);
         ENTITY::SET_ENTITY_VELOCITY(v,{0,0,0,0});return observe_vehicle(v);
-    case CarJump: PHYSICS::ACTIVATE_PHYSICS(v);if(nativeFailureCount()!=failuresBefore)return -6;push(v,ENTITY::GET_ENTITY_SPEED(v),9.f);break;
+    case CarJump: PHYSICS::ACTIVATE_PHYSICS(v);if(nativeFailureCount()!=failuresBefore)return -6;push(v,ENTITY::GET_ENTITY_SPEED(v),14.f);break;
     case Doors: if(opt==0){for(int i=0;i<6;++i) VEHICLE::SET_VEHICLE_DOOR_OPEN(v,i,FALSE,FALSE);}
         else if(opt==1) VEHICLE::SET_VEHICLE_DOORS_SHUT(v,FALSE);
         else VEHICLE::SET_VEHICLE_DOORS_LOCKED(v,opt==2?2:1);break;
@@ -611,6 +614,7 @@ extern "C" __declspec(dllexport) int extraControl(int operation,int id,int optio
         return expireAction() ? -9 : 0;
     }
     if(operation==3)return vehicle_target::view(id);
+    if(operation==4){ spamProtection.store(id!=0,std::memory_order_relaxed); return 1; }
     if(id<0 || id>=Count)return 0;
     if(operation==1)return activeOptions[id];
     if(operation!=0 || (!ready.load() && !(id==Nitro && !option)) ||

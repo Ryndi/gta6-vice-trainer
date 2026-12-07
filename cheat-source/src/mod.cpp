@@ -186,8 +186,16 @@ void update_waypoint_teleport(float delta) {
     }
 }
 
+bool spam_protection_on() {
+    if (!menu || menu->struct_size < offsetof(victory_menu_api, spam_protection_enabled) + sizeof(menu->spam_protection_enabled) ||
+        !menu->spam_protection_enabled) {
+        return true;
+    }
+    return menu->spam_protection_enabled() != 0;
+}
+
 void VICTORY_MOD_CALL teleport_activate(void*) {
-    if (waypoint_confirm_remaining > 0.0f || waypoint_retry_remaining > 0.0f) {
+    if (spam_protection_on() && (waypoint_confirm_remaining > 0.0f || waypoint_retry_remaining > 0.0f)) {
         set_status(VICTORY_MENU_INFO, "Işınlanma sonrası yükleme için bekle");
         return;
     }
@@ -1241,7 +1249,7 @@ void update_wanted_reset() {
 }
 void VICTORY_MOD_CALL extra_apply(void* u) {
     auto& state=*static_cast<ExtraRow*>(u);
-    if(wanted_reset.target>=0) { set_status(VICTORY_MENU_INFO,"Önceki işlem sürüyor"); return; }
+    if(spam_protection_on() && wanted_reset.target>=0) { set_status(VICTORY_MENU_INFO,"Önceki işlem sürüyor"); return; }
     const auto& spec=extras::features[state.id];
     int option=spec.toggle ? !extra_control(1,state.id) : state.choice;
     if (state.id == extras::Launch) {
@@ -1440,6 +1448,11 @@ void VICTORY_MOD_CALL on_frame(const victory_mod_frame* frame) {
         set_status(done < 0 ? VICTORY_MENU_BAD : VICTORY_MENU_GOOD,
             done == 7 ? "Odak arttı" : done == -7 ? "Odak artışı doğrulanamadı. Yeteneğin hikâyede açık olması gerekiyor" :
             done == 1 ? "Can dolduruldu" : done == 2 ? "Dayanıklılık yenilendi" : "İşlem bu karaktere uygulanamadı");
+    }
+    static int last_spam_protection = -1;
+    const int current_spam_protection = spam_protection_on() ? 1 : 0;
+    if (current_spam_protection != last_spam_protection && extra_control(4, current_spam_protection)) {
+        last_spam_protection = current_spam_protection;
     }
     update_extra_result();
     update_wanted_reset();

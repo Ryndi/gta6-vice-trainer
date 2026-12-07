@@ -265,6 +265,7 @@ typedef struct victory_menu_api {
     int(VICTORY_MOD_CALL* is_open)(void);
     const char*(VICTORY_MOD_CALL* translate)(const char* text);
     void(VICTORY_MOD_CALL* add_settings)(const int* active_page, int settings_page);
+    int(VICTORY_MOD_CALL* spam_protection_enabled)(void);
 } victory_menu_api;
 
 typedef struct victory_mod_host_api {

@@ -111,7 +111,7 @@ static void preferences_interactions() {
     menu::api()->add_item(&action);
     int page=1;
     menu::api()->add_settings(&page,1);
-    if(menu::items.size()!=16) std::exit(26);
+    if(menu::items.size()!=17) std::exit(26);
     victory_mod_frame f{};
     f.width=1280;f.height=720;w=1280;h=720;
     f.draw_rect=rect; f.draw_text=text; f.measure_text=measure; f.delta_seconds=.1f;
@@ -129,7 +129,7 @@ static void preferences_interactions() {
     tick(VK_RIGHT);
     if(menu::preferences.transparency!=10) std::exit(27);
 
-    menu::selected=14; // Settings contains language, opacity, close_on_outside, version_display, reset, nine controls and one action.
+    menu::selected=15; // Settings contains language, opacity, close_on_outside, version_display, spam_protection, reset, nine controls and one action.
     tick(VK_RETURN);
     tick();
     tick(VK_F5); // F5 is already assigned to opening the menu.
@@ -144,14 +144,14 @@ static void preferences_interactions() {
     if(!saved.english || saved.transparency!=10 || saved.key("action.heal")!='K') std::exit(31);
 
     tick(VK_F5);
-    menu::selected=5;
+    menu::selected=6;
     tick(VK_RETURN);
     tick();
     tick('P');
     tick('P');
     if(menu::open || menu::preferences.key(menu_preferences::Toggle)!='P') std::exit(32);
     tick('P');
-    menu::selected=14;
+    menu::selected=15;
     tick(VK_RETURN);
     tick();
     tick(VK_BACK);
@@ -217,7 +217,25 @@ static void preferences_interactions() {
     tick();
     menu::pointer_input(-1,-1,false,0);
     if(!menu::open || menu::preferences.close_on_outside_click) std::exit(44);
+    menu::selected=4;
+    tick(VK_RETURN);
+    if(menu::preferences.spam_protection || menu::api()->spam_protection_enabled()!=0) std::exit(46);
+    menu::selected=15;
+    tick(VK_RETURN);
+    tick();
+    heldKey=VK_CONTROL;
+    tick('K');
+    if(menu::preferences.key("action.heal")!=(menu_preferences::ModCtrl|'K') ||
+       menu::key_name(menu::preferences.key("action.heal"))!="Ctrl + K") std::exit(47);
+    heldKey=0;
     tick('P');
+    const int before_combo=activations;
+    tick('K'); // plain K should NOT trigger Ctrl + K
+    if(activations!=before_combo) std::exit(48);
+    heldKey=VK_CONTROL;
+    tick('K');
+    heldKey=0;
+    if(activations!=before_combo+1) std::exit(49);
     update_text.clear();
     menu::notices.clear();
     menu::show_update(*update_feed::parse("available|0.14.2|0.14.3"),false);

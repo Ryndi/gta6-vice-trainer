@@ -108,7 +108,7 @@ const char* VICTORY_MOD_CALL translate(const char* text) {
     const auto it=std::ranges::find(translations,std::string_view(text),&Translation::turkish);
     return it==std::end(translations) ? text : it->english;
 }
-std::string key_name(unsigned key) {
+std::string base_key_name(unsigned key) {
     if(!key) return translate("Atanmamış");
     if((key>='A' && key<='Z') || (key>='0' && key<='9')) return std::string(1,static_cast<char>(key));
     if(key>=VK_F1 && key<=VK_F24) return "F"+std::to_string(key-VK_F1+1);
@@ -129,6 +129,28 @@ std::string key_name(unsigned key) {
     if(GetKeyNameTextW(scan,wide,static_cast<int>(std::size(wide))) &&
         WideCharToMultiByte(CP_UTF8,0,wide,-1,utf8,sizeof(utf8),nullptr,nullptr)) return utf8;
     return "VK "+std::to_string(key);
+}
+std::string key_name(unsigned encoded) {
+    if(!encoded) return translate("Atanmamış");
+    std::string prefix;
+    if(encoded & ModCtrl) prefix += "Ctrl + ";
+    if(encoded & ModShift) prefix += "Shift + ";
+    if(encoded & ModAlt) prefix += "Alt + ";
+    return prefix + base_key_name(base_key(encoded));
+}
+bool key_combo_pressed(const victory_mod_frame* frame, unsigned encoded, bool strict_unmodified) {
+    const unsigned vk = base_key(encoded);
+    if(!vk || !frame->key_pressed(vk)) return false;
+    const unsigned want = modifiers(encoded);
+    const bool ctrl = frame->key_down(VK_CONTROL) != 0;
+    const bool shift = frame->key_down(VK_SHIFT) != 0;
+    const bool alt = frame->key_down(VK_MENU) != 0;
+    if(want != 0 || strict_unmodified) {
+        return ctrl == ((want & ModCtrl) != 0) &&
+               shift == ((want & ModShift) != 0) &&
+               alt == ((want & ModAlt) != 0);
+    }
+    return true;
 }
 
 constexpr float title_size = 30.0f;
@@ -548,6 +570,10 @@ void VICTORY_MOD_CALL setting_activate(void* user) {
         const int mode=(static_cast<int>(next.version_display)+1)%4;
         next.version_display=static_cast<VersionDisplay>(mode);
         save_preferences(std::move(next));
+    } else if(row.id=="spam_protection") {
+        auto next=preferences;
+        next.spam_protection=!next.spam_protection;
+        save_preferences(std::move(next));
     } else if(row.id=="update") {
         if(request_update) request_update();
     } else if(row.id=="reset") {
@@ -555,6 +581,7 @@ void VICTORY_MOD_CALL setting_activate(void* user) {
         next.english=preferences.english;
         next.transparency=preferences.transparency;
         next.close_on_outside_click=preferences.close_on_outside_click;
+        next.spam_protection=preferences.spam_protection;
         next.version_display=preferences.version_display;
         save_preferences(std::move(next));
     } else {
@@ -597,6 +624,8 @@ void VICTORY_MOD_CALL setting_value(void* user,char* out,size_t n) {
         else if(preferences.version_display==VersionDisplay::Always) mode="Her zaman";
         else if(preferences.version_display==VersionDisplay::Off) mode="Kapalı";
         std::snprintf(out,n,"%s",translate(mode));
+    } else if(row.id=="spam_protection") {
+        std::snprintf(out,n,"%s",translate(preferences.spam_protection ? "Açık" : "Kapalı"));
     } else {
         const auto name=row.id==capture_binding ? std::string(translate("Tuş bekleniyor")) : key_name(preferences.key(row.id));
         std::snprintf(out,n,"%s",name.c_str());
@@ -617,17 +646,18 @@ void VICTORY_MOD_CALL api_add_settings(const int* current_page,int settings_page
         item.label=label; item.description=description; item.user=&row;
         item.visible=setting_visible; item.on_activate=setting_activate;
         if(row.id!="reset" && row.id!="update") item.value=setting_value;
-        if(row.id=="language" || row.id=="opacity" || row.id=="close_on_outside" || row.id=="version_display") item.on_adjust=setting_adjust;
+        if(row.id=="language" || row.id=="opacity" || row.id=="close_on_outside" || row.id=="version_display" || row.id=="spam_protection") item.on_adjust=setting_adjust;
         api_add_item(&item);
     };
     add("Dil","language","Menü dilini Türkçe ve İngilizce arasında değiştirir.");
     add("Menü saydamlığı","opacity","Menü arka planının saydamlığını ayarlar.");
     add("Dışarı tıklayınca kapat","close_on_outside","Menü dışına tıklandığında trainer penceresini kapatır.");
     add("Sol alt bilgi yazısı","version_display","Menü kapalıyken sol alttaki mod menüsü ve sürüm yazısının görünümünü seçer.");
+    add("Spam koruması","spam_protection","Kapalıyken ışınlanma beklemesini ve aynı özelliğin art arda spamlama engelini kaldırır.");
     add("Tuşları sıfırla","reset","Menü tuşlarını varsayılana döndürür ve işlem kısayollarını kaldırır.");
     if(request_update) add("Güncellemeyi indir","update","Yeni sürüm varsa indirir. Kurulum oyun kapandıktan sonra yapılır.");
-    for(auto control : controls) add(control.label,control.id,"Seç ve yeni tuşa bas.");
-    for(const auto& [id,label] : actions) add(label.c_str(),id,"Seç ve yeni tuşa bas. Kısayol, işlemin seçili değerini uygular.");
+    for(auto control : controls) add(control.label,control.id,"Seç ve yeni tuşa bas (Ctrl/Shift/Alt kombinasyonu desteklenir).");
+    for(const auto& [id,label] : actions) add(label.c_str(),id,"Seç ve yeni tuşa bas. Kısayol, işlemin seçili değerini uygular (Ctrl/Shift/Alt desteklenir).");
 }
 
 void capture_key(const victory_mod_frame* frame) {
@@ -641,8 +671,13 @@ void capture_key(const victory_mod_frame* frame) {
         if(key==VK_ESCAPE) { capture_binding.clear(); status="Hazır"; return; }
         const bool remove=key==VK_BACK && capture_binding.starts_with("action.");
         if(!remove && !allowed(key)) continue;
+        unsigned mods = 0;
+        if(frame->key_down(VK_CONTROL)) mods |= ModCtrl;
+        if(frame->key_down(VK_SHIFT)) mods |= ModShift;
+        if(frame->key_down(VK_MENU)) mods |= ModAlt;
+        const unsigned encoded = remove ? 0 : (mods | key);
         auto next=preferences;
-        if(!next.set(capture_binding,remove ? 0 : key)) {
+        if(!next.set(capture_binding,encoded)) {
             api_set_status(VICTORY_MENU_BAD,translate("Bu tuş zaten atanmış"));
             return;
         }
@@ -651,6 +686,10 @@ void capture_key(const victory_mod_frame* frame) {
         save_preferences(std::move(next));
         return;
     }
+}
+
+int VICTORY_MOD_CALL api_spam_protection_enabled() {
+    return preferences.spam_protection ? 1 : 0;
 }
 
 const victory_menu_api menu_api = {
@@ -662,6 +701,7 @@ const victory_menu_api menu_api = {
     api_is_open,
     translate,
     api_add_settings,
+    api_spam_protection_enabled,
 };
 
 } // namespace
@@ -747,7 +787,7 @@ void frame(const victory_mod_frame* frame) {
     }
     const bool capturing=!capture_binding.empty();
     if(capturing) capture_key(frame);
-    const auto pressed=[&](ControlIndex key){return !capturing && frame->key_pressed(preferences.key(key));};
+    const auto pressed=[&](ControlIndex key){return !capturing && key_combo_pressed(frame,preferences.key(key),false);};
     auto reset_interaction = [] {
         targets.clear(); horizontal={}; vertical={};
         panel_bounds={};
@@ -784,7 +824,7 @@ void frame(const victory_mod_frame* frame) {
         for(const auto& item : items) {
             if(item.binding_id.empty() || !item.callbacks.on_activate) continue;
             const auto key=preferences.key(item.binding_id);
-            if(!key || !frame->key_pressed(key)) continue;
+            if(!key || !key_combo_pressed(frame,key,true)) continue;
             triggered.emplace_back(item.owner,item.callbacks);
         }
         for(const auto& [owner,callbacks] : triggered) {
