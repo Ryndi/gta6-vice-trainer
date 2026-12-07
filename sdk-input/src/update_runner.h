@@ -20,6 +20,16 @@ inline std::string read_feed(const std::filesystem::path& path) {
 
 class Runner {
     static constexpr ULONGLONG check_interval_ms=10ULL*60ULL*1000ULL;
+
+    static ULONGLONG ms_until_next_ten_minutes() {
+        SYSTEMTIME local{};
+        GetLocalTime(&local);
+        const ULONGLONG into_slot_ms =
+            (static_cast<ULONGLONG>(local.wMinute % 10) * 60ULL + local.wSecond) * 1000ULL + local.wMilliseconds;
+        ULONGLONG remaining = check_interval_ms - into_slot_ms;
+        if (remaining < 5000ULL) remaining += check_interval_ms;
+        return remaining;
+    }
     std::filesystem::path folder_;
     std::filesystem::path feed_;
     HANDLE process_=nullptr;
@@ -87,7 +97,7 @@ public:
     }
 
     void start(bool manual) {
-        if(manual) first_check_=GetTickCount64()+check_interval_ms;
+        if(manual) first_check_=GetTickCount64()+ms_until_next_ten_minutes();
         if(folder_.empty()) { if(manual) menu::show_update({"failed",{},{}},true); return; }
         if(process_) {
             if(manual && !last_event_.phase.empty()) {
@@ -160,7 +170,7 @@ public:
             }
         }
         if(first_check_ && now>=first_check_) {
-            first_check_=now+check_interval_ms;
+            first_check_=now+ms_until_next_ten_minutes();
             if(!process_) start(false);
         }
         if(!process_ || now<next_poll_) return;
