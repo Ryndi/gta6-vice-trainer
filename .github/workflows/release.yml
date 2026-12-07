@@ -89,14 +89,11 @@ jobs:
           RELEASE_NOTES: ${{ inputs.release_notes }}
         run: |
           $tag = $env:TRAINER_TAG
-          $source = "dist/GTA6ViceTrainer-$tag-source.zip"
-          git archive --format=zip --prefix="GTA6ViceTrainer-$tag/" --output=$source $tag
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           if ($env:RELEASE_NOTES) {
             Set-Content -LiteralPath 'dist/publish-notes.txt' -Value $env:RELEASE_NOTES -Encoding utf8
             $notes = @('--notes-file', 'dist/publish-notes.txt')
           } else {
             $notes = @('--generate-notes')
           }
-          gh release create $tag "dist/GTA6ViceTrainer-$tag-win-x64.zip" $source dist/manifest.json dist/manifest.sig --verify-tag --title "GTA 6 Vice Trainer $tag" @notes
+          gh release create $tag "dist/GTA6ViceTrainer-$tag-win-x64.zip" dist/manifest.json dist/manifest.sig --verify-tag --title "GTA 6 Vice Trainer $tag" @notes
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
