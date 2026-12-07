@@ -40,6 +40,8 @@ constexpr float teleport_height = 1.0f; // above the ground under the waypoint
 constexpr int money_step_small = 1000;
 constexpr int money_step_large = 100000;
 constexpr int money_amount_max = 1000000000;
+constexpr int cash_limit = 20000;
+constexpr int stash_limit = 20000;
 constexpr uint32_t weapon_rounds = 500; // given with each weapon
 
 int world_hour = 12;
@@ -434,10 +436,28 @@ const char* VICTORY_MOD_CALL wanted_describe(void*) {
 // Money
 // ---------------------------------------------------------------------------
 
+int remaining_to_limit(int64_t current, int limit) {
+    if (wallet_result != VICTORY_GAME_OK) {
+        return limit;
+    }
+    return static_cast<int>(std::clamp<int64_t>(static_cast<int64_t>(limit) - current, 0, limit));
+}
+
+int clamped_limited_amount(int selected, int max_add) {
+    const int min_add = (std::min)(money_step_small, max_add);
+    return std::clamp(selected, min_add, max_add);
+}
+
 void VICTORY_MOD_CALL money_activate(void*) {
+    const int amount = clamped_limited_amount(money_amount, remaining_to_limit(wallet.cash, cash_limit));
+    if (amount <= 0) {
+        set_status(VICTORY_MENU_INFO, "Nakit zaten üst sınırda");
+        refresh_info();
+        return;
+    }
     int64_t before = 0;
     int64_t after = 0;
-    switch (game->add_cash(money_amount, &before, &after)) {
+    switch (game->add_cash(amount, &before, &after)) {
     case VICTORY_GAME_OK: {
         char before_text[48];
         char after_text[48];
@@ -475,7 +495,8 @@ void VICTORY_MOD_CALL money_activate(void*) {
 
 void VICTORY_MOD_CALL money_adjust(void*, int direction, int large, int) {
     const int step = large ? money_step_large : money_step_small;
-    money_amount = std::clamp(money_amount + direction * step, money_step_small, money_amount_max);
+    const int max_add = remaining_to_limit(wallet.cash, cash_limit);
+    money_amount = clamped_limited_amount(clamped_limited_amount(money_amount, max_add) + direction * step, max_add);
 }
 
 void VICTORY_MOD_CALL money_value(void*, char* out, size_t size) {
@@ -483,7 +504,7 @@ void VICTORY_MOD_CALL money_value(void*, char* out, size_t size) {
         return;
     }
     char money[48];
-    format_money(money, sizeof(money), money_amount);
+    format_money(money, sizeof(money), clamped_limited_amount(money_amount, remaining_to_limit(wallet.cash, cash_limit)));
     local_format(out, size, "<  %s  >", money);
 }
 
@@ -548,9 +569,15 @@ void VICTORY_MOD_CALL stash_activate(void*) {
         set_status(VICTORY_MENU_BAD, "Depoya para eklemek için gta6-mod-sdk.dll dosyasını güncelle");
         return;
     }
+    const int amount = clamped_limited_amount(stash_amount, remaining_to_limit(wallet.bank, stash_limit));
+    if (amount <= 0) {
+        set_status(VICTORY_MENU_INFO, "Depo bakiyesi zaten üst sınırda");
+        refresh_info();
+        return;
+    }
     int64_t before = 0;
     int64_t after = 0;
-    switch (game->add_stash(stash_amount, &before, &after)) {
+    switch (game->add_stash(amount, &before, &after)) {
     case VICTORY_GAME_OK: {
         char before_text[48];
         char after_text[48];
@@ -587,7 +614,8 @@ void VICTORY_MOD_CALL stash_activate(void*) {
 
 void VICTORY_MOD_CALL stash_adjust(void*, int direction, int large, int) {
     const int step = large ? money_step_large : money_step_small;
-    stash_amount = std::clamp(stash_amount + direction * step, money_step_small, money_amount_max);
+    const int max_add = remaining_to_limit(wallet.bank, stash_limit);
+    stash_amount = clamped_limited_amount(clamped_limited_amount(stash_amount, max_add) + direction * step, max_add);
 }
 
 void VICTORY_MOD_CALL stash_value(void*, char* out, size_t size) {
@@ -595,7 +623,7 @@ void VICTORY_MOD_CALL stash_value(void*, char* out, size_t size) {
         return;
     }
     char money[48];
-    format_money(money, sizeof(money), stash_amount);
+    format_money(money, sizeof(money), clamped_limited_amount(stash_amount, remaining_to_limit(wallet.bank, stash_limit)));
     local_format(out, size, "<  %s  >", money);
 }
 

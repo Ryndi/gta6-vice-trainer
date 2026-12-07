@@ -75,6 +75,7 @@ struct money_scan {
 };
 
 constexpr int64_t max_cash = 2000000000LL; // stay clear of any 32-bit HUD arithmetic
+constexpr int64_t max_wallet_cash = 20000LL;
 
 bool plausible_balance(int64_t value) {
     return value >= 0 && value <= 1000000000000LL;
@@ -219,7 +220,8 @@ victory_game_result add_currency_balance(uint32_t currency_hash, wallet_target k
         return VICTORY_GAME_FAILED;
     }
 
-    const int64_t after = (std::min)(max_cash, amount > max_cash ? max_cash : before + amount);
+    const int64_t cap = (kind == wallet_target::cash || kind == wallet_target::stash) ? max_wallet_cash : max_cash;
+    const int64_t after = (std::min)(cap, amount > cap ? cap : before + amount);
     if (before_out) {
         *before_out = before;
     }
