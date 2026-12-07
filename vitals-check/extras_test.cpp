@@ -245,11 +245,14 @@ int main(){
     ++vehicle_access::targetGeneration;
     extension::tick(player);
     check(extraControl(2,0,0)==vehicle_target::stale && !seatWrite.valid(),Nearest,0);
+    occupied={};
     alarmWrite={};
     check(run(DisableAlarm,0,1)==vehicle_target::stale && !alarmWrite.valid(),DisableAlarm,0);
+    occupied={1,0};
     rayTarget={};
     check(run(SelectVehicleTarget,0,1+vehicle_target::sample_count)==vehicle_target::no_hit,SelectVehicleTarget,0);
-    check(run(DisableAlarm,0,1)==vehicle_target::stale && !alarmWrite.valid(),DisableAlarm,0);
+    check(run(DisableAlarm,0,2)==DisableAlarm+1 && alarmWrite==occupied,DisableAlarm,0);
+    occupied={};
     check(run(ClearVehicleTarget,0,1)==ClearVehicleTarget+1,ClearVehicleTarget,0);
     check(run(Nearest,0,3)==Nearest+1 && seatWrite==vehicle_access::nearby,Nearest,0);
     ready=false;check(!extraControl(0,Clock,0),Clock,0);

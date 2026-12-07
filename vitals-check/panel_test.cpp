@@ -47,11 +47,18 @@ static void interactions() {
     size_t last=menu::selected;
     pressedKey=heldKey=VK_UP;for(int i=0;i<6;++i)tick();
     if(menu::selected>=last-1)std::exit(16);
-    heldKey=0; tick();last=menu::selected;
+    heldKey=0; tick();
+    const size_t first_before=menu::list_first;
+    float wheel_x=0, wheel_y=0;
     for(const auto& t:menu::targets)if(t.kind==menu::Hit::Activate){
-        menu::pointer_input(t.x+2,t.y+2,false,-1);break;
+        wheel_x=t.x+2; wheel_y=t.y+2;
+        menu::pointer_input(wheel_x,wheel_y,false,-1);break;
     }
-    tick();if(menu::selected!=last+1)std::exit(17);
+    tick();
+    if(menu::list_first!=first_before+1)std::exit(17);
+    menu::pointer_input(wheel_x,wheel_y,false,0);
+    tick();
+    if(menu::selected!=menu::list_first)std::exit(17);
     pressedKey='Q';tick();if(activeTab!=4 || menu::selected!=0)std::exit(19);
     menu::selected=2; pressedKey='E';tick();if(activeTab!=0 || menu::selected!=0)std::exit(20);
     hit(menu::Hit::Close,0,0);tick();if(menu::open)std::exit(18);

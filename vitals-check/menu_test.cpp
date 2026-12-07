@@ -130,7 +130,7 @@ int wmain(int argc,wchar_t** argv){
     }
     catalogName="Shotgun";
     auto& cat=find("Kategori");
-    for(int count:{6,18,3,12}){
+    for(int count:{6,18,4,12}){
         cat.on_activate(cat.user);
         int shown=0;for(const auto& r:rows)if(r.visible && r.visible(r.user))++shown;
         require(shown==count);

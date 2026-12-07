@@ -40,8 +40,17 @@ std::atomic<int> activeOptions[Count]{};
 bool lastJump = false;
 Ped lastPed{};
 Ped runOwner{};
+Entity noclipEntity{};
 vehicle_target::Target nitroTarget{};
 std::atomic<bool> releaseRun{false};
+
+void releaseNoclip() {
+    if (noclipEntity.valid() && ENTITY::DOES_ENTITY_EXIST(noclipEntity)) {
+        ENTITY::FREEZE_ENTITY_POSITION(noclipEntity, FALSE);
+        ENTITY::SET_ENTITY_COLLISION(noclipEntity, TRUE, TRUE, FALSE);
+    }
+    noclipEntity = {};
+}
 
 void releaseRunOverride() {
     if(runOwner.valid()) {
@@ -115,6 +124,7 @@ int checkEffect(Ped p) {
             ++pending.option;
             return deferred;
         }
+        if (outcome <= 0) vehicle_target::clear(p);
         return outcome>0 ? int(c.id)+1 : outcome;
     }
     if (c.camera_targeted &&
@@ -219,11 +229,18 @@ int apply(Id id,int opt,Ped p) {
         pending.probe=probe;
         return deferred;
     }
-    const bool camera_targeted=features[id].page==extras::Vehicle && vehicle_target::explicit_selection;
+    bool camera_targeted=features[id].page==extras::Vehicle && vehicle_target::explicit_selection;
     ::Vehicle v{};
     if (camera_targeted && !(id==AutoRepair && !opt)) {
-        if (!vehicle_target::within_reach(vehicle_target::selected,p)) return vehicle_target::stale;
-        v=vehicle_target::selected.vehicle;
+        if (!vehicle_target::within_reach(vehicle_target::selected,p)) {
+            const ::Vehicle driving=PED::GET_VEHICLE_PED_IS_USING(p,FALSE);
+            if (!driving.valid()) return vehicle_target::stale;
+            vehicle_target::clear(p);
+            camera_targeted=false;
+            v=driving;
+        } else {
+            v=vehicle_target::selected.vehicle;
+        }
     } else if (features[id].page==extras::Vehicle || id==Launch || id==Step || id==Partner) {
         v=PED::GET_VEHICLE_PED_IS_USING(p,FALSE);
     }
@@ -370,6 +387,25 @@ int apply(Id id,int opt,Ped p) {
     case Radio: AUDIO::SKIP_RADIO_FORWARD();break;
     case Camera: CAM::STOP_GAMEPLAY_CAM_SHAKING(TRUE);break;
     case Effects: GRAPHICS::CLEAR_TIMECYCLE_MODIFIER();break;
+    case ExplosiveAmmo:
+        if (opt && (!nativeExists(0x32F80E5ECB9E97D7ull) || !nativeExists(0x26A8372BB81C7A4Full) ||
+                    !nativeExists(0xF47CF152597E83EEull) || !nativeExists(0x6C660BB25792A0F9ull) ||
+                    !nativeExists(0x6256DACF8290A709ull))) return -6;
+        break;
+    case OneShotKill:
+        if (opt && (!nativeExists(0x32F80E5ECB9E97D7ull) || !nativeExists(0x26A8372BB81C7A4Full) ||
+                    !nativeExists(0xF47CF152597E83EEull) || !nativeExists(0xD225B15A307E896Eull) ||
+                    !nativeExists(0x742054EA53D89812ull))) return -6;
+        break;
+    case Noclip:
+        if (!opt) {
+            releaseNoclip();
+            break;
+        }
+        if (!nativeExists(0x294E68AB82610485ull) || !nativeExists(0xF6BAC47309907DF6ull) ||
+            !nativeExists(0x6C660BB25792A0F9ull) || !nativeExists(0xF467A691A6ACDFDFull) ||
+            !nativeExists(0xEB31C3C7A18DFDD6ull) || !nativeExists(0x53E25C7ADC65CCAEull)) return -6;
+        break;
     default: return -6;
     }
     if(nativeFailureCount()!=failuresBefore)return -6;
@@ -473,6 +509,78 @@ void tick(Ped p) {
         }
         if(v.valid() && nativeExists(0xF8608BD96BB7A1E7ull))
             vh::invoke<void>(0xF8608BD96BB7A1E7ull, v, 1.0f);
+    }
+    if ((activeOptions[ExplosiveAmmo] || activeOptions[OneShotKill]) && PED::IS_PED_SHOOTING(p)) {
+        const int player = PLAYER::GET_PLAYER_INDEX();
+        Entity target{};
+        const bool aimed = PLAYER::GET_ENTITY_PLAYER_IS_FREE_AIMING_AT(player, reinterpret_cast<Any>(&target)) &&
+            target.valid() && ENTITY::DOES_ENTITY_EXIST(target) && target != p;
+        if (aimed) {
+            if (activeOptions[OneShotKill] && ENTITY::IS_ENTITY_A_PED(target)) {
+                ENTITY::SET_ENTITY_HEALTH(target, 0, p, FALSE, FALSE);
+            }
+            if (activeOptions[ExplosiveAmmo]) {
+                const Vector3 pos = ENTITY::GET_ENTITY_COORDS(target, TRUE);
+                FIRE::ADD_EXPLOSION(pos, 2, 1.0f, TRUE, FALSE, 0.5f);
+            }
+        } else if (activeOptions[ExplosiveAmmo] &&
+                   nativeExists(0xF467A691A6ACDFDFull) && nativeExists(0xA7D6A859FDAD2D4Aull) &&
+                   nativeExists(0x5CE1AA79C886F927ull) && nativeExists(0xAEF704E212175383ull)) {
+            const Vector3 cam = CAM::GET_GAMEPLAY_CAM_COORD();
+            const Vector3 rot = CAM::GET_GAMEPLAY_CAM_ROT(2);
+            constexpr float deg_to_rad = 0.0174532925f;
+            const float rx = rot.x * deg_to_rad;
+            const float rz = rot.z * deg_to_rad;
+            const float cx = std::cos(rx);
+            const Vector3 dir{-std::sin(rz) * cx, std::cos(rz) * cx, std::sin(rx), 0.f};
+            const Vector3 from{cam.x + dir.x * 1.5f, cam.y + dir.y * 1.5f, cam.z + dir.z * 1.5f, 0.f};
+            const Vector3 to{cam.x + dir.x * 250.f, cam.y + dir.y * 250.f, cam.z + dir.z * 250.f, 0.f};
+            const int probe = SHAPETEST::START_EXPENSIVE_SYNCHRONOUS_SHAPE_TEST_LOS_PROBE(from, to, -1, p, 7);
+            BOOL hit = FALSE;
+            Vector3 endPos{}, normal{};
+            Entity hitEnt{};
+            if (SHAPETEST::GET_SHAPE_TEST_RESULT(probe, reinterpret_cast<Any>(&hit), reinterpret_cast<Any>(&endPos),
+                reinterpret_cast<Any>(&normal), reinterpret_cast<Any>(&hitEnt), FALSE) == 2 && hit) {
+                FIRE::ADD_EXPLOSION(endPos, 2, 1.0f, TRUE, FALSE, 0.5f);
+            }
+        }
+    }
+    if (activeOptions[Noclip]) {
+        Entity mover = PED::GET_VEHICLE_PED_IS_USING(p, FALSE);
+        if (!mover.valid() || !ENTITY::DOES_ENTITY_EXIST(mover)) mover = p;
+        if (noclipEntity.valid() && noclipEntity != mover) releaseNoclip();
+        noclipEntity = mover;
+        ENTITY::FREEZE_ENTITY_POSITION(mover, TRUE);
+        ENTITY::SET_ENTITY_COLLISION(mover, FALSE, FALSE, FALSE);
+        const Vector3 pos = ENTITY::GET_ENTITY_COORDS(mover, FALSE);
+        const Vector3 cam = CAM::GET_GAMEPLAY_CAM_COORD();
+        const float dx = pos.x - cam.x, dy = pos.y - cam.y, dz = pos.z - cam.z;
+        const float len = std::sqrt(dx * dx + dy * dy + dz * dz);
+        if (len > 0.01f && len < 10000.f) {
+            const float dt = std::clamp(MISC::GET_FRAME_TIME(), 0.0f, 0.2f);
+            const float speed = ((GetAsyncKeyState(VK_SHIFT) & 0x8000) ? 60.0f : 15.0f) * dt;
+            const float fwd_input = ((GetAsyncKeyState('W') & 0x8000) ? 1.0f : 0.0f) -
+                ((GetAsyncKeyState('S') & 0x8000) ? 1.0f : 0.0f);
+            const float strafe_input = ((GetAsyncKeyState('D') & 0x8000) ? 1.0f : 0.0f) -
+                ((GetAsyncKeyState('A') & 0x8000) ? 1.0f : 0.0f);
+            const float up_input = ((GetAsyncKeyState(VK_SPACE) & 0x8000) ? 1.0f : 0.0f) -
+                ((GetAsyncKeyState(VK_CONTROL) & 0x8000) ? 1.0f : 0.0f);
+            if (fwd_input != 0.0f || strafe_input != 0.0f || up_input != 0.0f) {
+                const float fx = dx / len, fy = dy / len, fz = dz / len;
+                const float hlen = std::hypot(fx, fy);
+                const float rx = hlen > 0.001f ? fy / hlen : 0.0f;
+                const float ry = hlen > 0.001f ? -fx / hlen : 0.0f;
+                const Vector3 to{
+                    pos.x + (fx * fwd_input + rx * strafe_input) * speed,
+                    pos.y + (fy * fwd_input + ry * strafe_input) * speed,
+                    pos.z + fz * fwd_input * speed + up_input * speed,
+                    0.f
+                };
+                ENTITY::SET_ENTITY_COORDS_NO_OFFSET(mover, to, FALSE, FALSE, FALSE, -1.f);
+            }
+        }
+    } else if (noclipEntity.valid()) {
+        releaseNoclip();
     }
 }
 }

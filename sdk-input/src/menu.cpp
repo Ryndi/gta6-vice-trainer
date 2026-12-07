@@ -50,6 +50,9 @@ bool several_owners = false;
 
 bool open = false;
 size_t selected = 0;
+size_t list_first = 0;
+int pending_scroll = 0;
+bool sync_hover_after_scroll = false;
 float panel_width_floor = 0.0f; // the panel only grows while it is open
 
 std::string status = "Hazır";
@@ -70,6 +73,7 @@ struct Hit {
 std::vector<Hit> targets;
 uint32_t hit_generation{}, hit_width{}, hit_height{};
 float pointer_x=-1, pointer_y=-1;
+float last_pointer_x=-1, last_pointer_y=-1;
 bool pointer_click=false, pointer_down=false, pointer_close_only=false;
 int wheel_steps=0;
 struct PanelPosition {
@@ -306,10 +310,20 @@ void draw_panel(const victory_mod_frame* frame, const std::vector<Row>& rows, co
     const float extra = line_height*lines.size();
     const size_t capacity = static_cast<size_t>(std::clamp(std::floor((height-fixed-extra-12.f)/step),1.f,12.f));
     const size_t count = (std::min)(capacity, rows.size()-begin);
-    static size_t first = 0;
-    first = std::clamp(first, begin, rows.size() - count);
-    if (selected >= begin && selected < first) first = selected;
-    if (count && selected >= first + count) first = selected + 1 - count;
+    const size_t max_first = rows.size() > count ? rows.size() - count : begin;
+    list_first = std::clamp(list_first, begin, max_first);
+    if (pending_scroll) {
+        const ptrdiff_t shifted = static_cast<ptrdiff_t>(list_first) + pending_scroll;
+        list_first = static_cast<size_t>(std::clamp<ptrdiff_t>(shifted, static_cast<ptrdiff_t>(begin), static_cast<ptrdiff_t>(max_first)));
+        pending_scroll = 0;
+        if (count && (selected < list_first || selected >= list_first + count)) {
+            selected = std::clamp(selected, list_first, list_first + count - 1);
+        }
+    } else {
+        if (selected >= begin && selected < list_first) list_first = selected;
+        if (count && selected >= list_first + count) list_first = selected + 1 - count;
+    }
+    const size_t first = list_first;
     const float panel_h = (std::min)(height, (std::max)(portrait ? width*1.10f : 0.f, fixed + step * count + extra));
     const float rowGap = count && spacious ? (std::min)(12.f,(panel_h-fixed-extra-count*step)/count) : 0.f;
     const float rowPitch = step + rowGap;
@@ -823,6 +837,9 @@ void frame(const victory_mod_frame* frame) {
         arguments.direction = category_step;
         call_mod(item.owner, call::adjust, &tabs, tabs.user, &arguments);
         selected = 0;
+        list_first = 0;
+        pending_scroll = 0;
+        sync_hover_after_scroll = false;
         targets.clear();
         clear_status();
         if (!faulted_owner && generation == seen) collect_rows();
@@ -833,11 +850,26 @@ void frame(const victory_mod_frame* frame) {
         int step=axis_input(frame,vertical,preferences.key(Up),preferences.key(Down),&held);
         bool activate=false;
         int adjust=0;
+        const bool pointer_moved = (pointer_x != last_pointer_x || pointer_y != last_pointer_y) &&
+            pointer_x >= 0 && pointer_y >= 0;
+        last_pointer_x = pointer_x;
+        last_pointer_y = pointer_y;
         if(!panel_position.dragging && pointer_matches_layout) {
+            bool hit_any=false;
             for(auto h=targets.rbegin();h!=targets.rend();++h) {
                 if(!h->contains(pointer_x,pointer_y))continue;
+                hit_any=true;
                 if(!pointer_click) {
-                    if(wheel_steps)step=wheel_steps>0 ? -1 : 1;
+                    if(wheel_steps && panel_bounds.w>0 && panel_bounds.contains(pointer_x,pointer_y)) {
+                        pending_scroll = -wheel_steps;
+                        sync_hover_after_scroll = true;
+                    }
+                    if((pointer_moved || sync_hover_after_scroll) && !capturing &&
+                       (h->kind==Hit::Activate || h->kind==Hit::Adjust)) {
+                        auto row=std::find_if(rows.begin(),rows.end(),[&](const Row& r){return r.item==h->item;});
+                        if(row!=rows.end()) selected=static_cast<size_t>(row-rows.begin());
+                        sync_hover_after_scroll = false;
+                    }
                     break;
                 }
                 if(pointer_close_only || h->kind==Hit::Close)break;
@@ -852,11 +884,16 @@ void frame(const victory_mod_frame* frame) {
                 if(row==rows.end())break;
                 step=0;
                 selected=static_cast<size_t>(row-rows.begin());
-                if(h->kind==Hit::Tab)adjust=h->argument-*items[h->item].callbacks.active_tab;
+                if(h->kind==Hit::Tab){adjust=h->argument-*items[h->item].callbacks.active_tab;list_first=0;}
                 else if(h->kind==Hit::Adjust)adjust=h->argument;
                 else activate=true;
                 break;
             }
+            if(!hit_any && wheel_steps && panel_bounds.w>0 && panel_bounds.contains(pointer_x,pointer_y)) {
+                pending_scroll = -wheel_steps;
+                sync_hover_after_scroll = true;
+            }
+            if(sync_hover_after_scroll && !wheel_steps) sync_hover_after_scroll = false;
         }
         if (step<0) {
             selected = selected == 0 ? rows.size() - 1 : selected - 1;

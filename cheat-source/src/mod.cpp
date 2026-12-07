@@ -1129,6 +1129,15 @@ void VICTORY_MOD_CALL skyfall(void*) {
     if (game->player_position(&here) != VICTORY_GAME_OK || !valid_position(here)) {set_status(VICTORY_MENU_BAD,"Karakter hazır değil");return;}
     here.z += 100.f; move_to(here);
 }
+void VICTORY_MOD_CALL extra_apply(void* u);
+void VICTORY_MOD_CALL extra_value(void* u,char* out,size_t n);
+struct ExtraRow { int id; int choice; };
+extern std::array<ExtraRow, extras::Count> extra_rows;
+template <extras::Id Id>
+void VICTORY_MOD_CALL extra_row_apply(void*) { extra_apply(&extra_rows[Id]); }
+template <extras::Id Id>
+void VICTORY_MOD_CALL extra_row_value(void*, char* out, size_t n) { extra_value(&extra_rows[Id], out, n); }
+
 constexpr row rows[] = {
     {"Canı doldur", "Oynadığın karakterin canını doldurur.", heal_player, nullptr, nullptr, nullptr, nullptr},
     {"Dayanıklılığı yenile", "Dayanıklılığı bir kez doldurur.", restore_stamina, nullptr, nullptr, nullptr, nullptr},
@@ -1144,6 +1153,10 @@ constexpr row rows[] = {
     {"Diğer silahları etkisiz bırak",
         "Diğer karakterlerin silahları bir atıştan sonra boşalır. Şarjör değiştirseler de ateş edemezler.",
         jam_activate, nullptr, jam_value, nullptr, nullptr},
+    {"Patlayıcı mermiler", "Nişan alınan hedefe veya vurulan noktaya ateş edildiğinde patlama oluşturur.",
+        extra_row_apply<extras::ExplosiveAmmo>, nullptr, extra_row_value<extras::ExplosiveAmmo>, nullptr, nullptr},
+    {"Tek atışta öldürme", "Nişan alınan karakterleri tek atışta öldürür.",
+        extra_row_apply<extras::OneShotKill>, nullptr, extra_row_value<extras::OneShotKill>, nullptr, nullptr},
     {"Aranma modu", wanted_descriptions[0], wanted_activate, wanted_adjust, wanted_value, wanted_describe, nullptr},
     {"Para ekle", "Seçtiğin tutarı nakde ekler. Görevler aşırı yüksek tutarları reddedebilir.", money_activate,
         money_adjust, money_value, nullptr, nullptr},
@@ -1168,12 +1181,12 @@ int current_page = extras::Home;
 constexpr const char* page_names[] = {"Ana menü", "Hareket", "Araç", "Oyuncu", "Dünya", "Ayarlar"};
 constexpr const char* home_binding_ids[]={
     "action.heal","action.restore_stamina","action.refill_focus","action.focus_lock","action.stamina_lock",
-    "action.waypoint","action.god","action.ammo","action.jam","action.wanted_mode","action.money","action.bank","action.stash",
+    "action.waypoint","action.god","action.ammo","action.jam","action.explosive_ammo","action.one_shot_kill",
+    "action.wanted_mode","action.money","action.bank","action.stash",
     "action.give_weapon","action.give_item","action.give_equipment","action.spawn_vehicle","action.save_position",
     "action.load_position","action.undo_teleport","action.skyfall","action.set_time",
 };
 static_assert(std::size(home_binding_ids)==std::size(rows));
-struct ExtraRow { int id; int choice; };
 std::array<ExtraRow, extras::Count> extra_rows{};
 int pending_extra = -1;
 int extra_control(int operation, int id=0, int option=0) {
@@ -1402,6 +1415,7 @@ void VICTORY_MOD_CALL on_load(const victory_mod_host_api* host) {
             i==extras::Traffic || i==extras::Peds;
         auto& state=extra_rows[i];state={i,startsAtNormal ? 1 : 0};
         const auto& spec=extras::features[i];
+        if (spec.page == extras::Home) continue;
         victory_menu_item item{};item.struct_size=sizeof(item);
         item.label=spec.label;item.description=spec.description;item.user=&state;
         item.visible=extra_visible;item.on_activate=extra_apply;item.on_adjust=(!spec.toggle && spec.count>1) ? extra_adjust : nullptr;item.value=extra_value;
