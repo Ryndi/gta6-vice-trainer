@@ -21,10 +21,15 @@ namespace game {
 namespace {
 
 constexpr uintptr_t give_loadout_rva = 0x004DD290;
+constexpr uintptr_t get_inventory_rva = 0x004DD470;
+constexpr uintptr_t add_weapon_rva = 0x02EE4C60;
+constexpr uintptr_t invalid_transaction_rva = 0x0AB3CD80;
 constexpr uintptr_t loadout_gate_rva = 0x004DD0A0;
 constexpr uintptr_t loadout_lookup_rva = 0x011CF810;
 constexpr uintptr_t loadout_item_entry_vtable_rva = 0x063951D0;
 constexpr uint32_t weapon_give_reason = 0x3B8F078A; // the reason the title's own pickups use
+constexpr uint32_t weapon_inventory_reason = 0xE5191663;
+constexpr uint32_t weapon_slot_none = 0xA1212100;
 constexpr uint32_t weapon_loadout_id = 0xC0FFEE01;  // not a title loadout id
 
 // The weapon list is read from the title at runtime, in the game's language:
@@ -64,6 +69,8 @@ constexpr std::array<code_signature, 4> signatures = {{
 
 using give_loadout_fn = uintptr_t(__fastcall*)(uint32_t* out, uintptr_t entity, uint32_t loadout, uint32_t reason,
     uint8_t flag5, uint8_t flag6, void* callback7, void* callback8, void* callback9);
+using get_inventory_fn = uintptr_t(__fastcall*)(uint32_t entity_id);
+using add_weapon_fn = void(__fastcall*)(uintptr_t inventory_query, uint32_t* transaction, const void* request, void* callback);
 using loadout_gate_fn = uint8_t(__fastcall*)(uintptr_t owner);
 using loadout_lookup_fn = uintptr_t(__fastcall*)(uint32_t id);
 using text_find_fn = uintptr_t(__fastcall*)(uint64_t* context, uint32_t hash, void* out);
@@ -123,6 +130,55 @@ uintptr_t __fastcall loadout_lookup_detour(uint32_t id) {
     return original_loadout_lookup(id);
 }
 
+struct alignas(16) weapon_inventory_request {
+    uint8_t reserved[0x28]{};
+    uint64_t inventory_slot_override{0x100000001ULL};
+    uint8_t context[0x34]{};
+    uint32_t weapon{};
+    uint32_t source_context{};
+    uint32_t source_inventory{};
+    uint32_t reason{weapon_inventory_reason};
+    uint32_t ammo_quantity{};
+    uint32_t slot_key{weapon_slot_none};
+    uint32_t reserved_after_slot{};
+    uint8_t flags[8]{};
+};
+static_assert(offsetof(weapon_inventory_request, weapon) == 0x64);
+static_assert(offsetof(weapon_inventory_request, reason) == 0x70);
+static_assert(offsetof(weapon_inventory_request, ammo_quantity) == 0x74);
+static_assert(offsetof(weapon_inventory_request, slot_key) == 0x78);
+static_assert(sizeof(weapon_inventory_request) == 0x90);
+
+bool guarded_give_inventory_weapon(uintptr_t entity, uint32_t weapon_type, uint32_t rounds) {
+    static constexpr std::array<uint8_t, 12> add_weapon_sig = {
+        0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x55, 0x53};
+    std::array<uint8_t, 12> bytes{};
+    if (!host::read_memory(image_base + add_weapon_rva, bytes.data(), bytes.size()) || bytes != add_weapon_sig) {
+        return false;
+    }
+    uint32_t entity_id = 0;
+    uint32_t invalid = 0;
+    if (!read(entity + player_ped_handle_offset, &entity_id) || !entity_id ||
+        !read(image_base + invalid_transaction_rva, &invalid)) {
+        return false;
+    }
+    __try {
+        const uintptr_t inventory = title_function<get_inventory_fn>(get_inventory_rva)(entity_id);
+        if (!inventory) {
+            return false;
+        }
+        weapon_inventory_request request{};
+        request.weapon = weapon_type;
+        request.ammo_quantity = rounds;
+        alignas(16) uint64_t callback[13]{};
+        uint32_t transaction = invalid;
+        title_function<add_weapon_fn>(add_weapon_rva)(inventory + 0x190, &transaction, &request, callback);
+        return transaction != invalid && transaction != 0;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
 bool guarded_give_loadout(uintptr_t entity) {
     __try {
         empty_callbacks callbacks{};
@@ -138,11 +194,14 @@ bool guarded_give_loadout(uintptr_t entity) {
     }
 }
 
-// Title thread. Builds the one-entry loadout for the requested weapon and gives it to the player.
+// Title thread. Adds the requested weapon directly to the player's inventory, falling back to a one-entry loadout.
 victory_game_result perform_give(uint32_t index, uint32_t rounds) {
     const uintptr_t entity = local_player_entity();
     if (!entity) {
         return VICTORY_GAME_NO_PLAYER;
+    }
+    if (guarded_give_inventory_weapon(entity, weapon_catalog[index].type, rounds)) {
+        return VICTORY_GAME_OK;
     }
     std::memset(&weapon_give, 0, sizeof(weapon_give));
     *reinterpret_cast<uintptr_t*>(weapon_give.entry) = image_base + loadout_item_entry_vtable_rva;

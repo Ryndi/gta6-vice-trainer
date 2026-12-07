@@ -862,8 +862,7 @@ void update_weapon_give(float delta) {
         return;
     }
     const int sdk_equipped = game->weapon_equipped(weapon_checked.type);
-    const bool equipped = sdk_equipped==1 ||
-        (sdk_equipped<0 && inventory_control(3,weapon_checked.type)==1);
+    const bool equipped = sdk_equipped == 1 || inventory_control(3, weapon_checked.type) == 1;
     weapon_check_timer -= delta;
     if (!hand_attempted && !equipped && weapon_check_timer<=1.4f) {
         hand_attempted=true;

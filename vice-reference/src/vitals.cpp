@@ -113,15 +113,23 @@ void runVitals() {
         if (auto type=hand_request.load()) {
             if (GetTickCount64()>hand_deadline || !ped.valid()) {
                 hand_request.compare_exchange_strong(type,0);
-            } else if (nativeExists(0x770BD74372134FD0ull) && nativeExists(0xAB6883F352096D4Dull) &&
-                WEAPON::HAS_PED_GOT_WEAPON(ped,type,0,FALSE)) {
-                WEAPON::SET_CURRENT_PED_WEAPON(ped,type,TRUE,0,FALSE,FALSE,4);
+            } else {
                 Hash current=0;
-                if (!nativeExists(0x465FE2ABC5781BB4ull) ||
-                    !WEAPON::GET_CURRENT_PED_WEAPON(ped,reinterpret_cast<Any>(&current),0,FALSE) || current!=type) {
-                    WEAPON::SET_CURRENT_PED_WEAPON(ped,type,TRUE,0,FALSE,FALSE,0);
+                const bool in_hand=nativeExists(0x465FE2ABC5781BB4ull) &&
+                    WEAPON::GET_CURRENT_PED_WEAPON(ped,reinterpret_cast<Any>(&current),0,FALSE) && current==type;
+                if (in_hand) {
+                    hand_request.compare_exchange_strong(type,0);
+                } else if (nativeExists(0x770BD74372134FD0ull) && nativeExists(0xAB6883F352096D4Dull) &&
+                    WEAPON::HAS_PED_GOT_WEAPON(ped,type,0,FALSE)) {
+                    WEAPON::SET_CURRENT_PED_WEAPON(ped,type,TRUE,0,FALSE,FALSE,4);
+                    Hash after=0;
+                    if (nativeExists(0x465FE2ABC5781BB4ull) &&
+                        WEAPON::GET_CURRENT_PED_WEAPON(ped,reinterpret_cast<Any>(&after),0,FALSE) && after==type) {
+                        hand_request.compare_exchange_strong(type,0);
+                    } else {
+                        WEAPON::SET_CURRENT_PED_WEAPON(ped,type,TRUE,0,FALSE,FALSE,0);
+                    }
                 }
-                hand_request.compare_exchange_strong(type,0);
             }
         }
         Hash current=0;
