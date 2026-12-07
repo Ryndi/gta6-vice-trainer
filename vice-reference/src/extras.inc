@@ -41,6 +41,7 @@ bool lastJump = false;
 Ped lastPed{};
 Ped runOwner{};
 Entity noclipEntity{};
+ULONGLONG noclipLastTick = 0;
 vehicle_target::Target nitroTarget{};
 std::atomic<bool> releaseRun{false};
 
@@ -50,6 +51,7 @@ void releaseNoclip() {
         ENTITY::SET_ENTITY_COLLISION(noclipEntity, TRUE, TRUE, FALSE);
     }
     noclipEntity = {};
+    noclipLastTick = 0;
 }
 
 void releaseRunOverride() {
@@ -548,17 +550,23 @@ void tick(Ped p) {
     if (activeOptions[Noclip]) {
         Entity mover = PED::GET_VEHICLE_PED_IS_USING(p, FALSE);
         if (!mover.valid() || !ENTITY::DOES_ENTITY_EXIST(mover)) mover = p;
-        if (noclipEntity.valid() && noclipEntity != mover) releaseNoclip();
-        noclipEntity = mover;
-        ENTITY::FREEZE_ENTITY_POSITION(mover, TRUE);
-        ENTITY::SET_ENTITY_COLLISION(mover, FALSE, FALSE, FALSE);
+        if (noclipEntity != mover) {
+            if (noclipEntity.valid()) releaseNoclip();
+            noclipEntity = mover;
+            ENTITY::FREEZE_ENTITY_POSITION(mover, TRUE);
+            ENTITY::SET_ENTITY_COLLISION(mover, FALSE, FALSE, FALSE);
+        }
+        const ULONGLONG tick_now = GetTickCount64();
+        const float dt = noclipLastTick
+            ? std::clamp(static_cast<float>(tick_now - noclipLastTick) * 0.001f, 0.001f, 0.2f)
+            : std::clamp(MISC::GET_FRAME_TIME(), 0.001f, 0.2f);
+        noclipLastTick = tick_now;
         const Vector3 pos = ENTITY::GET_ENTITY_COORDS(mover, FALSE);
         const Vector3 cam = CAM::GET_GAMEPLAY_CAM_COORD();
         const float dx = pos.x - cam.x, dy = pos.y - cam.y, dz = pos.z - cam.z;
         const float len = std::sqrt(dx * dx + dy * dy + dz * dz);
         if (len > 0.01f && len < 10000.f) {
-            const float dt = std::clamp(MISC::GET_FRAME_TIME(), 0.0f, 0.2f);
-            const float speed = ((GetAsyncKeyState(VK_SHIFT) & 0x8000) ? 60.0f : 15.0f) * dt;
+            const float speed = ((GetAsyncKeyState(VK_SHIFT) & 0x8000) ? 75.0f : 20.0f) * dt;
             const float fwd_input = ((GetAsyncKeyState('W') & 0x8000) ? 1.0f : 0.0f) -
                 ((GetAsyncKeyState('S') & 0x8000) ? 1.0f : 0.0f);
             const float strafe_input = ((GetAsyncKeyState('D') & 0x8000) ? 1.0f : 0.0f) -
