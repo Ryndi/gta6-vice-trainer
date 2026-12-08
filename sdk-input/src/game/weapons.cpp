@@ -88,6 +88,11 @@ catalog weapon_catalog{};
 std::atomic<uint32_t> weapon_count{0}; // 0 until the catalog was read in game; fixed afterwards
 std::vector<catalog_weapon> item_catalog{};
 std::atomic<uint32_t> item_catalog_count{0};
+std::atomic<bool> metadata_ready{false}, item_names_ready{false};
+std::vector<uint32_t> item_types; // Sorted once, then immutable.
+size_t candidate_weapons=0, weapon_name_cursor=0, item_name_cursor=0;
+size_t text_faults=0, text_missing=0, text_unsupported=0;
+std::atomic_flag processing_names=ATOMIC_FLAG_INIT;
 float catalog_timer = 0.0f;
 
 std::atomic<uint32_t> give_request{0}; // catalog index + 1 to give on the next frame tick
@@ -235,12 +240,18 @@ int guarded_text_find(uint32_t hash, uintptr_t* value) {
 // The title's display text for a label hash, in the game's language. False when it has none.
 bool game_text(uint32_t hash, char* out, size_t size) {
     uintptr_t value = 0;
-    if (guarded_text_find(hash, &value) != 0 || !value) {
+    if (guarded_text_find(hash, &value) != 0) {
+        ++text_faults;
+        return false;
+    }
+    if (!value) {
+        ++text_missing;
         return false;
     }
     uintptr_t vtable = 0;
     uintptr_t text = 0;
     if (!read(value, &vtable)) {
+        ++text_unsupported;
         return false;
     }
     if (vtable == image_base + text_value_vtable_rva) {
@@ -252,6 +263,7 @@ bool game_text(uint32_t hash, char* out, size_t size) {
         }
     }
     if (!text) {
+        ++text_unsupported;
         return false;
     }
     size_t length = 0;
@@ -309,7 +321,7 @@ bool build_catalog() {
     // 1. Every item of the weapon kind, placeholders left out; also collect named non-weapon items.
     static catalog found{};
     size_t found_count = 0;
-    std::vector<catalog_weapon> found_items;
+    std::vector<uint32_t> found_items;
     static std::array<uint8_t, item_entry_size * 64> chunk{};
     for (size_t first = 0; first < entry_count; first += 64) {
         const size_t batch = (std::min)(static_cast<size_t>(64), entry_count - first);
@@ -328,12 +340,7 @@ bool build_catalog() {
                     found[found_count++] = {type, 0, {}};
                 }
             } else if (type) {
-                catalog_weapon entry{type, kind, {}};
-                if (game_text(type, entry.name, sizeof(entry.name)) &&
-                    std::none_of(found_items.begin(), found_items.end(),
-                        [type](const catalog_weapon& existing) { return existing.type == type; })) {
-                    found_items.push_back(entry);
-                }
+                found_items.push_back(type);
             }
         }
     }
@@ -367,45 +374,69 @@ bool build_catalog() {
             found[static_cast<size_t>(index)].preset = hash;
         }
     }
-    // 3. Prefer a real game label, then match the reference catalog by type.
-    // Weapons without a preset cannot be given.
-    size_t count = 0;
+    // Publish the metadata to the title thread. Display text needs the title's TLS.
+    candidate_weapons=0;
     for (size_t i = 0; i < found_count; ++i) {
-        if (!found[i].preset) {
-            continue;
-        }
-        catalog_weapon& weapon = weapon_catalog[count++];
-        weapon = found[i];
-        if (game_text(weapon.type,weapon.name,sizeof(weapon.name)) && weapon_names::usable(weapon.name)) {
-            weapon.name_source="game-type";
-        } else if (game_text(weapon.preset,weapon.name,sizeof(weapon.name)) && weapon_names::usable(weapon.name)) {
-            weapon.name_source="game-preset";
-        } else if (const char* name=weapon_names::find(weapon.type)) {
-            weapon.name_source="reference";
-            std::snprintf(weapon.name,sizeof(weapon.name),"%s",name);
-        } else {
-            std::snprintf(weapon.name, sizeof(weapon.name), "Silah %08X", weapon.type);
-        }
+        if (found[i].preset) weapon_catalog[candidate_weapons++]=found[i];
     }
-    std::sort(weapon_catalog.begin(), weapon_catalog.begin() + static_cast<ptrdiff_t>(count),
-        [](const catalog_weapon& a, const catalog_weapon& b) { return _stricmp(a.name, b.name) < 0; });
-    size_t unresolved=0;
-    for (size_t index=0; index<count; ++index) {
-        const auto& weapon=weapon_catalog[index];
-        if (!weapon.name_source) ++unresolved;
-        char line[260]{};
-        std::snprintf(line,sizeof(line),"event=weapon_catalog slot=%zu/%zu type=%08X preset=%08X source=%s name=\"%s\"",
-            index+1,count,weapon.type,weapon.preset,weapon.name_source ? weapon.name_source : "unresolved",weapon.name);
-        host::trace(line);
+    if (!candidate_weapons) return false;
+    std::sort(found_items.begin(),found_items.end());
+    found_items.erase(std::unique(found_items.begin(),found_items.end()),found_items.end());
+    item_types=std::move(found_items);
+    metadata_ready.store(true,std::memory_order_release);
+    return true;
+}
+
+void read_catalog_names() {
+    if (!metadata_ready.load(std::memory_order_acquire) || item_names_ready.load(std::memory_order_acquire) ||
+        processing_names.test_and_set(std::memory_order_acquire)) return;
+    struct ResetFlag { ~ResetFlag(){processing_names.clear(std::memory_order_release);} } reset;
+    if (item_names_ready.load(std::memory_order_relaxed)) return;
+    if (!weapon_count.load(std::memory_order_relaxed)) {
+        for (unsigned budget=0; budget<8 && weapon_name_cursor<candidate_weapons; ++budget) {
+            auto& weapon=weapon_catalog[weapon_name_cursor++];
+            if (game_text(weapon.type,weapon.name,sizeof(weapon.name)) && weapon_names::usable(weapon.name)) {
+                weapon.name_source="game-type";
+            } else if (game_text(weapon.preset,weapon.name,sizeof(weapon.name)) && weapon_names::usable(weapon.name)) {
+                weapon.name_source="game-preset";
+            } else if (const char* name=weapon_names::find(weapon.type)) {
+                weapon.name_source="reference";
+                std::snprintf(weapon.name,sizeof(weapon.name),"%s",name);
+            } else {
+                std::snprintf(weapon.name, sizeof(weapon.name), "Silah %08X", weapon.type);
+            }
+        }
+        if (weapon_name_cursor<candidate_weapons) return;
+        const size_t count=candidate_weapons;
+        std::sort(weapon_catalog.begin(), weapon_catalog.begin() + static_cast<ptrdiff_t>(count),
+            [](const catalog_weapon& a, const catalog_weapon& b) { return _stricmp(a.name, b.name) < 0; });
+        size_t unresolved=0;
+        for (size_t index=0; index<count; ++index) {
+            const auto& weapon=weapon_catalog[index];
+            if (!weapon.name_source) ++unresolved;
+            char line[260]{};
+            std::snprintf(line,sizeof(line),"event=weapon_catalog slot=%zu/%zu type=%08X preset=%08X source=%s name=\"%s\"",
+                index+1,count,weapon.type,weapon.preset,weapon.name_source ? weapon.name_source : "unresolved",weapon.name);
+            host::trace(line);
+        }
+        host::trace("event=weapon_catalog_end total="+std::to_string(count)+" unresolved="+std::to_string(unresolved)+
+            " thread=title text_faults="+std::to_string(text_faults)+" text_missing="+std::to_string(text_missing)+
+            " text_unsupported="+std::to_string(text_unsupported));
+        weapon_count.store(static_cast<uint32_t>(count),std::memory_order_release);
+        log("%zu weapons read from the game catalog",count);
+        return;
     }
-    host::trace("event=weapon_catalog_end total="+std::to_string(count)+" unresolved="+std::to_string(unresolved));
-    std::sort(found_items.begin(), found_items.end(),
+    for (unsigned budget=0; budget<24 && item_name_cursor<item_types.size(); ++budget) {
+        catalog_weapon item{item_types[item_name_cursor++],0,{}};
+        if (game_text(item.type,item.name,sizeof(item.name)) && weapon_names::usable(item.name))
+            item_catalog.push_back(item);
+    }
+    if (item_name_cursor<item_types.size()) return;
+    std::sort(item_catalog.begin(), item_catalog.end(),
         [](const catalog_weapon& a, const catalog_weapon& b) { return _stricmp(a.name, b.name) < 0; });
-    item_catalog = std::move(found_items);
     item_catalog_count.store(static_cast<uint32_t>(item_catalog.size()), std::memory_order_release);
-    weapon_count.store(static_cast<uint32_t>(count), std::memory_order_release);
-    log("%zu weapons and %zu items read from the game (%zu of the weapon kind)", count, item_catalog.size(), found_count);
-    return count != 0;
+    item_names_ready.store(true,std::memory_order_release);
+    host::trace("event=item_catalog_end total="+std::to_string(item_catalog.size()));
 }
 
 } // namespace
@@ -433,7 +464,7 @@ bool bind_weapons() {
 
 // Render thread: reads the list once the item database is there (in game).
 void weapons_frame(float delta) {
-    if (!is_available(VICTORY_GAME_FEATURE_WEAPONS) || weapon_count.load(std::memory_order_acquire)) {
+    if (!is_available(VICTORY_GAME_FEATURE_WEAPONS) || metadata_ready.load(std::memory_order_acquire)) {
         return;
     }
     catalog_timer -= delta;
@@ -445,6 +476,7 @@ void weapons_frame(float delta) {
 
 // Title thread: the give asked for from a mod runs on the very next frame.
 void weapons_title_tick() {
+    read_catalog_names();
     if (const uint32_t item_type = item_give_request.exchange(0, std::memory_order_acq_rel); item_type != 0) {
         const uint32_t count = item_give_count.load(std::memory_order_relaxed);
         const uint32_t amount = count ? count : 1u;
@@ -524,44 +556,29 @@ victory_game_result VICTORY_MOD_CALL api_give_weapon_result(uint32_t* type) {
 
 victory_game_result VICTORY_MOD_CALL api_find_item(const char* name, uint32_t* type) {
     if (!name || !type) return VICTORY_GAME_INVALID_ARGUMENT;
-    if (!weapon_count.load(std::memory_order_acquire)) return VICTORY_GAME_NOT_READY;
-    uintptr_t database=0, entries=0;
-    uint16_t count=0;
-    if (!read(image_base+item_database_rva,&database) || !database ||
-        !read(database+0x58,&entries) || !entries || !read(database+0x60,&count) || !count)
-        return VICTORY_GAME_NOT_READY;
-    // Only inspect the catalog while the user requests an item. Resolve a bounded batch per frame.
-    static uintptr_t previous=0;
-    static uint16_t previous_count=0;
-    static std::string query;
-    static uint32_t next=0, match=0;
-    static uint32_t internal_key=0;
-    if (previous!=entries || previous_count!=count || query!=name) {
-        previous=entries; previous_count=count; query=name; next=0; match=0;
-        internal_key=0;
-        const std::string_view identifier(name);
-        if (identifier.starts_with("consumable_") || identifier.starts_with("tool_")) {
-            // Item definition names in the catalog are lowercase Jenkins hashes.
-            for (unsigned char ch : identifier) {
-                internal_key+=ch;
-                internal_key+=internal_key<<10;
-                internal_key^=internal_key>>6;
-            }
-            internal_key+=internal_key<<3;
-            internal_key^=internal_key>>11;
-            internal_key+=internal_key<<15;
+    if (!metadata_ready.load(std::memory_order_acquire)) return VICTORY_GAME_NOT_READY;
+    const std::string_view identifier(name);
+    if (identifier.starts_with("consumable_") || identifier.starts_with("tool_")) {
+        uint32_t key=0;
+        for (unsigned char ch : identifier) {
+            key+=ch;
+            key+=key<<10;
+            key^=key>>6;
         }
+        key+=key<<3;
+        key^=key>>11;
+        key+=key<<15;
+        if (!std::binary_search(item_types.begin(),item_types.end(),key))
+            return VICTORY_GAME_INVALID_ARGUMENT;
+        *type=key;
+        return VICTORY_GAME_OK;
     }
-    for (unsigned budget=0; !match && next<count && budget<64; ++budget) {
-        const uintptr_t entry=entries+next++*item_entry_size;
-        uint32_t key=0, kind=0;
-        char label[128]{};
-        if (!read(entry+0x18,&kind) || kind==weapon_item_kind || !read(entry+0x10,&key) || !key) continue;
-        if (internal_key ? key==internal_key :
-            game_text(key,label,sizeof(label)) && _stricmp(name,label)==0) match=key;
-    }
-    if (match) { *type=match; return VICTORY_GAME_OK; }
-    return next<count ? VICTORY_GAME_PENDING : VICTORY_GAME_INVALID_ARGUMENT;
+    if (!item_names_ready.load(std::memory_order_acquire)) return VICTORY_GAME_PENDING;
+    const auto it=std::lower_bound(item_catalog.begin(),item_catalog.end(),name,
+        [](const catalog_weapon& item,const char* label){return _stricmp(item.name,label)<0;});
+    if (it==item_catalog.end() || _stricmp(it->name,name)!=0) return VICTORY_GAME_INVALID_ARGUMENT;
+    *type=it->type;
+    return VICTORY_GAME_OK;
 }
 
 uint32_t VICTORY_MOD_CALL api_item_count() {

@@ -126,14 +126,18 @@ int wmain(int argc,wchar_t** argv){
         weapon.value(weapon.user,value,sizeof(value));
         require(std::string(value)=="<  Duke 1922  (1/1)  >");
     }
-    for (uint32_t type : {0xCD41EFD4u,0xA120AF7Bu,0x7834603Fu,0x57DF654Fu}) {
+    for (auto [type,label] : {std::pair{0x3BB4EDF6u,"Çekiç (Hammer Lady)"},
+        {0x57DF654Fu,"Kürek (Shovel 02A)"}, {0xCD41EFD4u,"Bel küreği (Spade 02A)"},
+        {0x7834603Fu,"Fırlatılabilir eşya (varsayılan)"}, {0xA120AF7Bu,"Gelişmiş dürbün"}}) {
         catalogType=type;
-        char fallback[24]{};
-        std::snprintf(fallback,sizeof(fallback),"Silah %08X",type);
-        catalogName=fallback;
+        catalogName="Unknown weapon";
         weapon.value(weapon.user,value,sizeof(value));
-        require(std::string(value)=="<  Adı bilinmeyen silah ("+std::string(fallback+6)+")  (1/1)  >");
+        require(std::string(value)=="<  "+std::string(label)+"  (1/1)  >");
     }
+    catalogType=0x12345678u;
+    catalogName="Silah 12345678";
+    weapon.value(weapon.user,value,sizeof(value));
+    require(std::string(value)=="<  Adı bilinmeyen silah (12345678)  (1/1)  >");
     catalogName="Shotgun";
     auto& cat=find("Kategori");
     for(int count:{6,19,4,12}){

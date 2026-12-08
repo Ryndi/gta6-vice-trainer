@@ -725,7 +725,10 @@ std::string weapon_display_name(const victory_weapon_info& weapon) {
         {"Torque Wrench","Tork anahtarı"},{"Metal Detector","Metal dedektörü"},
         {"Sticky Bomb","Yapışkan bomba"},{"Flash Grenade","Flaş bombası"},
         {"Frag Grenade","Parça tesirli el bombası"},{"Molotov","Molotof"},
-        {"Unarmed","Silahsız"}
+        {"Unarmed","Silahsız"},{"Hammer (Hammer Lady)","Çekiç (Hammer Lady)"},
+        {"Shovel (02A)","Kürek (Shovel 02A)"},{"Spade (02A)","Bel küreği (Spade 02A)"},
+        {"Throwable item (default)","Fırlatılabilir eşya (varsayılan)"},
+        {"High-tech binoculars","Gelişmiş dürbün"}
     };
     if (!weapon_names::usable(raw)) {
         raw=weapon_names::find(weapon.type);

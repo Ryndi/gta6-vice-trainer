@@ -119,6 +119,20 @@ inline constexpr Entry catalog[] = {
 };
 
 inline const char* find(uint32_t type) {
+    // Xbox 1.0.2.1 catalog type/preset pairs observed at runtime.
+    switch (type) {
+    case 0x2ADA4BA0u: return "Pipe Wrench (B)";
+    case 0x3BB4EDF6u: return "Hammer (Hammer Lady)"; // WEAPONPRESET_MELEE_HAMMERLADY_01
+    case 0x535741A4u: return "Wrench (B)";
+    case 0x573FE73Au: return "Claw Hammer (03A)";
+    case 0x57DF654Fu: return "Shovel (02A)"; // WEAPONPRESET_MELEE_SHOVEL_02A
+    case 0x5DDF8E20u: return "Homing Launcher";
+    // Type names from the MIT community index in NotHGM/gta6-hash-database:
+    // weaponspec_thrown_item_default and weaponspec_tool_binoculars_hightech.
+    case 0x7834603Fu: return "Throwable item (default)";
+    case 0xA120AF7Bu: return "High-tech binoculars";
+    case 0xCD41EFD4u: return "Spade (02A)"; // WEAPONPRESET_MELEE_SPADE_02A
+    }
     const auto* entry=std::lower_bound(std::begin(catalog),std::end(catalog),type,
         [](const Entry& candidate,uint32_t key){return candidate.type<key;});
     return entry!=std::end(catalog) && entry->type==type ? entry->name : nullptr;
