@@ -1,6 +1,10 @@
 #include "menu.cpp"
 #include <cstdlib>
-namespace host {void enter_mod(void*){} void leave_mod(){} void fault_mod(void*) noexcept {} void log(victory_mod_log_level,const char*){}}
+namespace host {
+static std::vector<std::string> trace_lines;
+void enter_mod(void*){} void leave_mod(){} void fault_mod(void*) noexcept {} void log(victory_mod_log_level,const char*){}
+void trace(std::string_view line) {trace_lines.emplace_back(line);}
+}
 static float w,h;
 static bool selectedVisible=false;
 static bool capture=false;
@@ -24,6 +28,7 @@ static void interactions() {
     victory_menu_item item{}; item.struct_size=sizeof(item); item.label="Option";
     item.on_activate=[](void*){++activations;};
     item.on_adjust=[](void*,int dir,int,int){change+=dir;};
+    item.value=[](void*,char* out,size_t size){std::snprintf(out,size,"Value %d",change);};
     for(int i=0;i<20;++i)menu::api()->add_item(&item);
     victory_mod_frame f{}; f.width=1280;f.height=720; w=1280;h=720;
     f.draw_rect=rect; f.draw_text=text; f.measure_text=measure; f.delta_seconds=.1f;
@@ -41,6 +46,12 @@ static void interactions() {
     pressedKey=VK_RIGHT;tick();if(activeTab!=0)std::exit(11);
     hit(menu::Hit::Activate,0,1,-1);tick();if(activations!=1 || menu::selected!=1)std::exit(12);
     hit(menu::Hit::Adjust,1,1);tick();if(change!=1 || activations!=1)std::exit(13);
+    if (std::ranges::none_of(host::trace_lines,[](const auto& line){
+        return line.find("event=adjust")!=line.npos && line.find("direction=right")!=line.npos &&
+            line.find("input=mouse")!=line.npos && line.find("Option")!=line.npos;
+    })) std::exit(49);
+    if (host::trace_lines.back().find("event=selection")==std::string::npos ||
+        host::trace_lines.back().find("value=Value 1")==std::string::npos) std::exit(50);
     hit(menu::Hit::Adjust,-1,1);tick();if(change!=0)std::exit(14);
     pressedKey=heldKey=VK_DOWN;for(int i=0;i<9;++i)tick();
     if(menu::selected<4)std::exit(15);

@@ -1,6 +1,7 @@
 // Loads only the test fixture. The game and the host's normal entry point are not started.
 #include "../src/host.cpp"
 #include <cstdio>
+#include <fstream>
 
 namespace {
 void require(bool condition, const char* message) {
@@ -73,5 +74,12 @@ int wmain(int argc, wchar_t** argv) {
     for (const auto& path : {plain, hooked, faulted}) std::filesystem::remove(path);
     std::filesystem::remove(directory);
     MH_Uninitialize();
-    std::puts("SDK DLL replacement, invalid image, on_load fault and hooked restart passed");
+    host::trace("event=test_trace value=Silah\nadı");
+    flush_trace(true);
+    std::ifstream trace_log(sdk_directory()/L"trainer-trace.log");
+    const std::string event="pid="+std::to_string(GetCurrentProcessId())+" event=test_trace value=Silah adı";
+    std::string line;
+    while (std::getline(trace_log,line) && line.find(event)==std::string::npos) {}
+    require(line.find(event)!=std::string::npos,"Trace did not persist a timestamped single-line UTF-8 event");
+    std::puts("SDK DLL replacement, invalid image, on_load fault, hooked restart and trace passed");
 }

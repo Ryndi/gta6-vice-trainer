@@ -1,7 +1,10 @@
 #include "menu.cpp"
 #include "../cheat-source/src/extras_catalog.h"
 #include <fstream>
-namespace host {void enter_mod(void*){} void leave_mod(){} void log(victory_mod_log_level,const char*){}}
+namespace host {
+void enter_mod(void*){} void leave_mod(){} void fault_mod(void*) noexcept {}
+void log(victory_mod_log_level,const char*){} void trace(std::string_view){}
+}
 HDC dc;
 std::wstring wide(const char* t){
     int n=MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,t,-1,nullptr,0);

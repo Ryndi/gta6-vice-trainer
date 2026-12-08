@@ -54,6 +54,9 @@ std::atomic<unsigned> resizing_buffers = 0;
 std::atomic_bool render_disabled = false;
 std::chrono::steady_clock::time_point last_rendered{}; // Under overlay_mutex.
 std::mutex log_mutex;
+std::mutex trace_mutex;
+std::string trace_buffer;
+size_t trace_dropped=0;
 std::atomic_bool stopping = false;
 std::array<uint8_t, 256> current_keys{};
 std::array<uint8_t, 256> previous_keys{};
@@ -89,6 +92,36 @@ std::filesystem::path host_path() {
 std::filesystem::path sdk_directory() {
     const std::filesystem::path host = host_path();
     return host.parent_path() / host.stem();
+}
+
+void flush_trace(bool force=false) {
+    static ULONGLONG next_flush=0;
+    const auto now=GetTickCount64();
+    if (!force && now<next_flush) return;
+    next_flush=now+250;
+    std::string batch;
+    {
+        std::scoped_lock lock(trace_mutex);
+        batch.swap(trace_buffer);
+        if (trace_dropped) {
+            batch+="event=trace_buffer_full dropped="+std::to_string(trace_dropped)+"\r\n";
+            trace_dropped=0;
+        }
+    }
+    if (batch.empty()) return;
+    const auto directory=sdk_directory();
+    const auto path=directory/L"trainer-trace.log";
+    std::error_code error;
+    const auto bytes=std::filesystem::file_size(path,error);
+    if (!error && bytes+batch.size()>8*1024*1024)
+        MoveFileExW(path.c_str(),(directory/L"trainer-trace.previous.log").c_str(),MOVEFILE_REPLACE_EXISTING);
+    HANDLE file=CreateFileW(path.c_str(),FILE_APPEND_DATA,FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,
+        nullptr,OPEN_ALWAYS,FILE_ATTRIBUTE_NORMAL,nullptr);
+    if (file!=INVALID_HANDLE_VALUE) {
+        DWORD written=0;
+        WriteFile(file,batch.data(),static_cast<DWORD>(batch.size()),&written,nullptr);
+        CloseHandle(file);
+    }
 }
 
 void VICTORY_MOD_CALL sdk_log(victory_mod_log_level level, const char* message) {
@@ -1581,6 +1614,7 @@ void run_external_window() {
                 last_place = place;
             }
         }
+        flush_trace();
         std::this_thread::sleep_for(std::chrono::milliseconds(active ? 16 : 100));
     }
     DestroyWindow(window);
@@ -1613,6 +1647,7 @@ void monitor_render_window() {
             }
             if (title && now - std::max(watched_since, last_rendered) >= std::chrono::seconds(3)) break;
         }
+        flush_trace();
         std::this_thread::sleep_for(std::chrono::milliseconds(100));
     }
     render_disabled = true;
@@ -1623,6 +1658,7 @@ void monitor_render_window() {
 
 DWORD WINAPI start(LPVOID) {
     sdk_log(VICTORY_MOD_LOG_INFO, "Victory Mod SDK host starting");
+    host::trace("event=session_start trainer_version=" TRAINER_VERSION);
     const MH_STATUS initialized = MH_Initialize();
     if (initialized != MH_OK && initialized != MH_ERROR_ALREADY_INITIALIZED) {
         sdk_log(VICTORY_MOD_LOG_ERROR, "Could not initialize MinHook");
@@ -1639,6 +1675,7 @@ DWORD WINAPI start(LPVOID) {
         if (!external_requested) sdk_log(VICTORY_MOD_LOG_INFO, "Verified D3D12 presentation unavailable; using external window");
         run_external_window();
     }
+    flush_trace(true);
     return 0;
 }
 
@@ -1648,6 +1685,22 @@ namespace host {
 
 void log(victory_mod_log_level level, const char* message) {
     sdk_log(level, message);
+}
+
+void trace(std::string_view message) {
+    SYSTEMTIME time{};
+    GetLocalTime(&time);
+    char timestamp[60]{};
+    std::snprintf(timestamp,sizeof(timestamp),"%04u-%02u-%02u %02u:%02u:%02u.%03u pid=%lu ",
+        time.wYear,time.wMonth,time.wDay,time.wHour,time.wMinute,time.wSecond,time.wMilliseconds,GetCurrentProcessId());
+    std::scoped_lock lock(trace_mutex);
+    if (trace_buffer.size()+message.size()+sizeof(timestamp)>512*1024) {
+        ++trace_dropped;
+        return;
+    }
+    trace_buffer+=timestamp;
+    for (const char ch : message) trace_buffer+=ch=='\r' || ch=='\n' ? ' ' : ch;
+    trace_buffer+="\r\n";
 }
 
 uintptr_t title_base() {

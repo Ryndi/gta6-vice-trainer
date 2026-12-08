@@ -520,6 +520,7 @@ void VICTORY_MOD_CALL api_set_status(victory_menu_tone tone, const char* text) {
     status = text ? text : "";
     status_tone = tone;
     status_age = 0.0f;
+    host::trace("event=status tone=" + std::to_string(tone) + " text=" + status);
     host::log(tone == VICTORY_MENU_BAD ? VICTORY_MOD_LOG_WARNING : VICTORY_MOD_LOG_INFO,
         ((current_name.empty() ? std::string("Menü") : current_name) + ": " + status).c_str());
 }
@@ -789,6 +790,7 @@ void frame(const victory_mod_frame* frame) {
     const bool capturing=!capture_binding.empty();
     if(capturing) capture_key(frame);
     const auto pressed=[&](ControlIndex key){return !capturing && key_combo_pressed(frame,preferences.key(key),false);};
+    bool trace_selection=false;
     auto reset_interaction = [] {
         targets.clear(); horizontal={}; vertical={};
         panel_bounds={};
@@ -801,11 +803,13 @@ void frame(const victory_mod_frame* frame) {
         reset_interaction();
     };
     if (pressed(Toggle) || (!capturing && frame->key_down(VK_CONTROL) && frame->key_pressed(VK_F5))) {
+        host::trace(open ? "event=close input=keyboard" : "event=open input=keyboard");
         if(open) {
             close_panel();
             return;
         }
         open=true;
+        trace_selection=true;
         reset_interaction();
     }
     const bool pointer_matches_layout=hit_generation==generation &&
@@ -815,6 +819,7 @@ void frame(const victory_mod_frame* frame) {
             return hit.kind==Hit::Close && hit.contains(pointer_x,pointer_y);
         });
         if(close_button || (preferences.close_on_outside_click && !panel_bounds.contains(pointer_x,pointer_y))) {
+            host::trace(close_button ? "event=close input=button" : "event=close input=outside_click");
             close_panel();
             return;
         }
@@ -826,6 +831,7 @@ void frame(const victory_mod_frame* frame) {
             if(item.binding_id.empty() || !item.callbacks.on_activate) continue;
             const auto key=preferences.key(item.binding_id);
             if(!key || !key_combo_pressed(frame,key,true)) continue;
+            host::trace("event=activate input=shortcut key="+key_name(key)+" binding="+item.binding_id+" label="+translate(item.label.c_str()));
             triggered.emplace_back(item.owner,item.callbacks);
         }
         for(const auto& [owner,callbacks] : triggered) {
@@ -837,7 +843,10 @@ void frame(const victory_mod_frame* frame) {
             }
         }
     }
-    if (!open || !pointer_down) panel_position.dragging=false;
+    if (!open || !pointer_down) {
+        if (panel_position.dragging) host::trace("event=drag_end input=mouse");
+        panel_position.dragging=false;
+    }
     if (panel_position.dragging) {
         panel_position.x=pointer_x-panel_position.grab_x;
         panel_position.y=pointer_y-panel_position.grab_y;
@@ -875,6 +884,9 @@ void frame(const victory_mod_frame* frame) {
         if(tabs!=rows.end()) std::rotate(rows.begin(),tabs,tabs+1);
     };
     collect_rows();
+    if (wheel_steps && panel_bounds.w>0 && panel_bounds.contains(pointer_x,pointer_y))
+        host::trace("event=scroll input=mouse direction="+std::string(wheel_steps>0 ? "up" : "down")+
+            " ticks="+std::to_string(wheel_steps));
     const int category_step = pressed(NextTab) - pressed(PreviousTab);
     if (category_step && !faulted_owner && !rows.empty() &&
         items[rows.front().item].callbacks.tab_count && items[rows.front().item].callbacks.on_adjust) {
@@ -882,6 +894,8 @@ void frame(const victory_mod_frame* frame) {
         const victory_menu_item tabs = item.callbacks;
         call_arguments arguments;
         arguments.direction = category_step;
+        host::trace(category_step>0 ? "event=category input=keyboard direction=right" : "event=category input=keyboard direction=left");
+        trace_selection=true;
         call_mod(item.owner, call::adjust, &tabs, tabs.user, &arguments);
         selected = 0;
         list_first = 0;
@@ -925,6 +939,7 @@ void frame(const victory_mod_frame* frame) {
                     panel_position.grab_x=pointer_x-h->x;
                     panel_position.grab_y=pointer_y-h->y;
                     panel_position.dragging=pointer_down;
+                    if(pointer_down) host::trace("event=drag_begin input=mouse");
                     break;
                 }
                 auto row=std::find_if(rows.begin(),rows.end(),[&](const Row& r){return r.item==h->item;});
@@ -949,12 +964,29 @@ void frame(const victory_mod_frame* frame) {
             selected = (selected + 1) % rows.size();
         }
         if (selected != previous_selection) clear_status();
+        if (step || selected!=previous_selection) {
+            trace_selection=true;
+            host::trace("event=navigate input="+std::string(step ? "keyboard" : "mouse")+
+                " direction="+(step<0 ? "up" : step>0 ? "down" : "select")+
+                " from="+std::to_string(previous_selection+1)+" to="+std::to_string(selected+1));
+        }
         // Copied: a callback may add rows, which moves the items.
-        const victory_menu_item chosen = items[rows[selected].item].callbacks;
-        void* const owner = items[rows[selected].item].owner;
+        const auto& selected_item=items[rows[selected].item];
+        const victory_menu_item chosen=selected_item.callbacks;
+        void* const owner=selected_item.owner;
         bool repeat = false;
         const int keys=axis_input(frame,horizontal,preferences.key(Left),preferences.key(Right),&repeat);
         const int direction=adjust ? adjust : keys;
+        const bool activate_selected=activate || pressed(Activate);
+        if(direction || activate_selected) {
+            const std::string item=" binding="+selected_item.binding_id+" label="+translate(selected_item.label.c_str());
+            if (direction) host::trace("event=adjust input="+std::string(adjust ? "mouse" : "keyboard")+
+                " direction="+(direction<0 ? "left" : "right")+" step="+std::to_string(direction)+
+                " large="+std::to_string(frame->key_down(preferences.key(LargeStep))!=0)+
+                " handled="+std::to_string(chosen.on_adjust!=nullptr)+item);
+            if (activate_selected) host::trace("event=activate input="+std::string(activate ? "mouse" : "keyboard")+item);
+            trace_selection=true;
+        }
         if (direction && chosen.on_adjust) {
             call_arguments arguments;
             arguments.direction = direction;
@@ -962,10 +994,10 @@ void frame(const victory_mod_frame* frame) {
             arguments.repeat = repeat ? 1 : 0;
             call_mod(owner, call::adjust, &chosen, chosen.user, &arguments);
         }
-        if ((activate || pressed(Activate)) && chosen.on_activate && !faulted_owner) {
+        if (activate_selected && chosen.on_activate && !faulted_owner) {
             call_mod(owner, call::activate, &chosen, chosen.user, nullptr);
         }
-        if(chosen.tab_count && (direction || activate || pressed(Activate))) {
+        if(chosen.tab_count && (direction || activate_selected)) {
             targets.clear();
             if (!faulted_owner && generation==seen) collect_rows();
         }
@@ -1014,6 +1046,15 @@ void frame(const victory_mod_frame* frame) {
     }
     if (generation != seen || rows.empty()) {
         return; // rows changed under us: draw the new set on the next frame
+    }
+    if (trace_selection && selected<rows.size()) {
+        const auto& item=items[rows[selected].item];
+        const auto& tabs=items[rows.front().item].callbacks;
+        const char* category="";
+        if (tabs.active_tab && tabs.tab_names && *tabs.active_tab>=0 && static_cast<uint32_t>(*tabs.active_tab)<tabs.tab_count)
+            category=translate(tabs.tab_names[*tabs.active_tab]);
+        host::trace("event=selection category="+std::string(category)+" row="+std::to_string(selected+1)+
+            " binding="+item.binding_id+" label="+translate(item.label.c_str())+" value="+rows[selected].value);
     }
     draw_panel(frame, rows, info_lines, translate(description));
 }

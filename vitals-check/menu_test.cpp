@@ -120,6 +120,12 @@ int wmain(int argc,wchar_t** argv){
         weapon.value(weapon.user,value,sizeof(value));
         require(std::string(value) == "<  "+std::string(entry.second)+"  (1/1)  >");
     }
+    catalogType=0x63701876u;
+    for (const char* placeholder : {"Silah 63701876","Unknown weapon",""}) {
+        catalogName=placeholder;
+        weapon.value(weapon.user,value,sizeof(value));
+        require(std::string(value)=="<  Duke 1922  (1/1)  >");
+    }
     for (uint32_t type : {0xCD41EFD4u,0xA120AF7Bu,0x7834603Fu,0x57DF654Fu}) {
         catalogType=type;
         char fallback[24]{};

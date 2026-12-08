@@ -2,11 +2,13 @@
 #pragma once
 
 #include <victory_mod_sdk.h>
+#include <string_view>
 #include "update_feed.h"
 
 namespace host {
 
 void log(victory_mod_log_level level, const char* message);
+void trace(std::string_view message);
 uintptr_t title_base();
 size_t title_size();
 // Copies only when the whole range is readable / already writable.

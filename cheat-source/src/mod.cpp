@@ -4,6 +4,7 @@
 #include <victory_mod_sdk.h>
 
 #include "vehicle_names.h"
+#include "weapon_catalog_names.h"
 #include "extras_catalog.h"
 
 #include <algorithm>
@@ -726,9 +727,14 @@ std::string weapon_display_name(const victory_weapon_info& weapon) {
         {"Frag Grenade","Parça tesirli el bombası"},{"Molotov","Molotof"},
         {"Unarmed","Silahsız"}
     };
-    char missing[24]{};
-    std::snprintf(missing,sizeof(missing),"Silah %08X",weapon.type);
-    if (_stricmp(raw,missing)==0) return std::string(local_text("Adı bilinmeyen silah"))+" ("+std::string(raw+6)+")";
+    if (!weapon_names::usable(raw)) {
+        raw=weapon_names::find(weapon.type);
+        if (!raw) {
+            char id[9]{};
+            std::snprintf(id,sizeof(id),"%08X",weapon.type);
+            return std::string(local_text("Adı bilinmeyen silah"))+" ("+id+")";
+        }
+    }
     std::string name(raw);
     for (const auto& term : terms)
         if (_stricmp(raw,term.source)==0) return local_text(term.display);

@@ -9,6 +9,7 @@
 // refuses the player's inventory (state C0000003 is not an AI one), is forced open for the
 // duration of our own call only. Runs on the frame tick, on the title thread.
 #include "game.h"
+#include "../../../cheat-source/src/weapon_catalog_names.h"
 #include <string>
 #include <string_view>
 #include <vector>
@@ -79,6 +80,7 @@ struct catalog_weapon {
     uint32_t type;
     uint32_t preset;
     char name[64]; // UTF-8, the game's language
+    const char* name_source=nullptr;
 };
 using catalog = std::array<catalog_weapon, 192>;
 
@@ -365,7 +367,8 @@ bool build_catalog() {
             found[static_cast<size_t>(index)].preset = hash;
         }
     }
-    // 3. Names in the game's language; weapons without a preset cannot be given.
+    // 3. Prefer a real game label, then match the reference catalog by type.
+    // Weapons without a preset cannot be given.
     size_t count = 0;
     for (size_t i = 0; i < found_count; ++i) {
         if (!found[i].preset) {
@@ -373,13 +376,29 @@ bool build_catalog() {
         }
         catalog_weapon& weapon = weapon_catalog[count++];
         weapon = found[i];
-        if (!game_text(weapon.type, weapon.name, sizeof(weapon.name)) &&
-            !game_text(weapon.preset, weapon.name, sizeof(weapon.name))) {
+        if (game_text(weapon.type,weapon.name,sizeof(weapon.name)) && weapon_names::usable(weapon.name)) {
+            weapon.name_source="game-type";
+        } else if (game_text(weapon.preset,weapon.name,sizeof(weapon.name)) && weapon_names::usable(weapon.name)) {
+            weapon.name_source="game-preset";
+        } else if (const char* name=weapon_names::find(weapon.type)) {
+            weapon.name_source="reference";
+            std::snprintf(weapon.name,sizeof(weapon.name),"%s",name);
+        } else {
             std::snprintf(weapon.name, sizeof(weapon.name), "Silah %08X", weapon.type);
         }
     }
     std::sort(weapon_catalog.begin(), weapon_catalog.begin() + static_cast<ptrdiff_t>(count),
         [](const catalog_weapon& a, const catalog_weapon& b) { return _stricmp(a.name, b.name) < 0; });
+    size_t unresolved=0;
+    for (size_t index=0; index<count; ++index) {
+        const auto& weapon=weapon_catalog[index];
+        if (!weapon.name_source) ++unresolved;
+        char line[260]{};
+        std::snprintf(line,sizeof(line),"event=weapon_catalog slot=%zu/%zu type=%08X preset=%08X source=%s name=\"%s\"",
+            index+1,count,weapon.type,weapon.preset,weapon.name_source ? weapon.name_source : "unresolved",weapon.name);
+        host::trace(line);
+    }
+    host::trace("event=weapon_catalog_end total="+std::to_string(count)+" unresolved="+std::to_string(unresolved));
     std::sort(found_items.begin(), found_items.end(),
         [](const catalog_weapon& a, const catalog_weapon& b) { return _stricmp(a.name, b.name) < 0; });
     item_catalog = std::move(found_items);
