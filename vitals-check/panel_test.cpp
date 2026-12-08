@@ -160,6 +160,14 @@ static void preferences_interactions() {
     tick();
     tick(VK_XBUTTON1);
     if(menu::preferences.key("action.heal")!=VK_XBUTTON1 || menu::key_name(VK_XBUTTON1)!="Mouse 4") std::exit(33);
+    tick(VK_RETURN);
+    tick();
+    tick(VK_ESCAPE);
+    if(menu::preferences.key("action.heal")) std::exit(33);
+    tick(VK_RETURN);
+    tick();
+    tick(VK_XBUTTON1);
+    if(menu::preferences.key("action.heal")!=VK_XBUTTON1) std::exit(33);
     const auto saved_mouse=menu_preferences::load(menu_preferences::file());
     if(saved_mouse.key("action.heal")!=VK_XBUTTON1) std::exit(33);
 

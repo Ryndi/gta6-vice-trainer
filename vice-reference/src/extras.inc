@@ -56,6 +56,8 @@ Ped runOwner{};
 Entity noclipEntity{};
 ULONGLONG noclipLastTick = 0;
 vehicle_target::Target nitroTarget{};
+struct ShotProbe { int handle = 0; uint32_t frames = 0; Ped ped{}; } shotProbe{};
+ULONGLONG lastShotProbeAt = 0;
 std::atomic<bool> releaseRun{false};
 
 void releaseNoclip() {
@@ -526,38 +528,71 @@ void tick(Ped p) {
         if(v.valid() && nativeExists(0xF8608BD96BB7A1E7ull))
             vh::invoke<void>(0xF8608BD96BB7A1E7ull, v, 1.0f);
     }
-    if ((activeOptions[ExplosiveAmmo] || activeOptions[OneShotKill]) && PED::IS_PED_SHOOTING(p)) {
+    if (shotProbe.handle > 0) {
+        if ((!activeOptions[ExplosiveAmmo] && !activeOptions[OneShotKill]) || shotProbe.ped != p ||
+            !nativeExists(0xAEF704E212175383ull)) {
+            shotProbe = {};
+        } else {
+            BOOL hit = FALSE;
+            alignas(16) Vector3 endPos{}, normal{};
+            alignas(16) Entity hitEnt{};
+            const auto before = nativeFailureCount();
+            const auto state = SHAPETEST::GET_SHAPE_TEST_RESULT(shotProbe.handle,
+                reinterpret_cast<Any>(&hit), reinterpret_cast<Any>(&endPos),
+                reinterpret_cast<Any>(&normal), reinterpret_cast<Any>(&hitEnt), FALSE);
+            if (nativeFailureCount() != before) {
+                shotProbe = {};
+            } else if (state == 2) {
+                shotProbe = {};
+                if (hit && finitePosition(endPos)) {
+                    if (activeOptions[OneShotKill] && hitEnt.valid() && hitEnt != p &&
+                        ENTITY::DOES_ENTITY_EXIST(hitEnt) && ENTITY::IS_ENTITY_A_PED(hitEnt)) {
+                        ENTITY::SET_ENTITY_HEALTH(hitEnt, 0, p, FALSE, FALSE);
+                    }
+                    if (activeOptions[ExplosiveAmmo] && nativeExists(0x6256DACF8290A709ull)) {
+                        FIRE::ADD_EXPLOSION(endPos, 2, 1.0f, TRUE, FALSE, 0.5f);
+                    }
+                }
+            } else if (++shotProbe.frames >= 8) {
+                shotProbe = {};
+            }
+        }
+    }
+    if (shotProbe.handle == 0 && (activeOptions[ExplosiveAmmo] || activeOptions[OneShotKill]) &&
+        nativeExists(0x32F80E5ECB9E97D7ull) && PED::IS_PED_SHOOTING(p) &&
+        GetTickCount64() - lastShotProbeAt >= 80) {
+        lastShotProbeAt = GetTickCount64();
         const int player = PLAYER::GET_PLAYER_INDEX();
-        Entity target{};
-        const bool aimed = PLAYER::GET_ENTITY_PLAYER_IS_FREE_AIMING_AT(player, reinterpret_cast<Any>(&target)) &&
+        alignas(16) Entity target{};
+        const bool aimed = nativeExists(0xF47CF152597E83EEull) &&
+            PLAYER::GET_ENTITY_PLAYER_IS_FREE_AIMING_AT(player, reinterpret_cast<Any>(&target)) &&
             target.valid() && ENTITY::DOES_ENTITY_EXIST(target) && target != p;
         if (aimed) {
             if (activeOptions[OneShotKill] && ENTITY::IS_ENTITY_A_PED(target)) {
                 ENTITY::SET_ENTITY_HEALTH(target, 0, p, FALSE, FALSE);
             }
-            if (activeOptions[ExplosiveAmmo]) {
+            if (activeOptions[ExplosiveAmmo] && nativeExists(0x6256DACF8290A709ull)) {
                 const Vector3 pos = ENTITY::GET_ENTITY_COORDS(target, TRUE);
-                FIRE::ADD_EXPLOSION(pos, 2, 1.0f, TRUE, FALSE, 0.5f);
+                if (finitePosition(pos)) FIRE::ADD_EXPLOSION(pos, 2, 1.0f, TRUE, FALSE, 0.5f);
             }
-        } else if (activeOptions[ExplosiveAmmo] &&
-                   nativeExists(0xF467A691A6ACDFDFull) && nativeExists(0xA7D6A859FDAD2D4Aull) &&
-                   nativeExists(0x5CE1AA79C886F927ull) && nativeExists(0xAEF704E212175383ull)) {
-            const Vector3 cam = CAM::GET_GAMEPLAY_CAM_COORD();
-            const Vector3 rot = CAM::GET_GAMEPLAY_CAM_ROT(2);
-            constexpr float deg_to_rad = 0.0174532925f;
-            const float rx = rot.x * deg_to_rad;
-            const float rz = rot.z * deg_to_rad;
-            const float cx = std::cos(rx);
-            const Vector3 dir{-std::sin(rz) * cx, std::cos(rz) * cx, std::sin(rx), 0.f};
-            const Vector3 from{cam.x + dir.x * 1.5f, cam.y + dir.y * 1.5f, cam.z + dir.z * 1.5f, 0.f};
-            const Vector3 to{cam.x + dir.x * 250.f, cam.y + dir.y * 250.f, cam.z + dir.z * 250.f, 0.f};
-            const int probe = SHAPETEST::START_EXPENSIVE_SYNCHRONOUS_SHAPE_TEST_LOS_PROBE(from, to, -1, p, 7);
-            BOOL hit = FALSE;
-            Vector3 endPos{}, normal{};
-            Entity hitEnt{};
-            if (SHAPETEST::GET_SHAPE_TEST_RESULT(probe, reinterpret_cast<Any>(&hit), reinterpret_cast<Any>(&endPos),
-                reinterpret_cast<Any>(&normal), reinterpret_cast<Any>(&hitEnt), FALSE) == 2 && hit) {
-                FIRE::ADD_EXPLOSION(endPos, 2, 1.0f, TRUE, FALSE, 0.5f);
+        } else if (nativeExists(0x13D4BE90ACAD1FDAull) && nativeExists(0x7A22D9359FD97A42ull) &&
+                   nativeExists(0xC22B06F181160A27ull) && nativeExists(0xAEF704E212175383ull)) {
+            const auto before = nativeFailureCount();
+            const Vector3 cam = CAM::GET_FINAL_RENDERED_CAM_COORD();
+            const Vector3 rot = CAM::GET_FINAL_RENDERED_CAM_ROT(2);
+            if (nativeFailureCount() == before && finitePosition(cam) &&
+                std::isfinite(rot.x) && std::isfinite(rot.z)) {
+                constexpr float deg_to_rad = 0.0174532925f;
+                const float rx = rot.x * deg_to_rad;
+                const float rz = rot.z * deg_to_rad;
+                const float cx = std::cos(rx);
+                const Vector3 dir{-std::sin(rz) * cx, std::cos(rz) * cx, std::sin(rx), 0.f};
+                const Vector3 from{cam.x + dir.x * 1.5f, cam.y + dir.y * 1.5f, cam.z + dir.z * 1.5f, 0.f};
+                const Vector3 to{cam.x + dir.x * 250.f, cam.y + dir.y * 250.f, cam.z + dir.z * 250.f, 0.f};
+                const int probe = SHAPETEST::START_SHAPE_TEST_LOS_PROBE(from, to, -1, p, 0);
+                if (nativeFailureCount() == before && probe > 0) {
+                    shotProbe = {probe, 0, p};
+                }
             }
         }
     }

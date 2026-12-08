@@ -297,7 +297,7 @@ void draw_panel(const victory_mod_frame* frame, const std::vector<Row>& rows, co
     const float name_size = spacious ? 21.f : 17.f;
     const float room = width - 2*pad;
     const bool details = height >= 240.f;
-    const size_t info_count = height >= 400.f ? (std::min)(size_t{2}, info_lines.size()) : 0;
+    const size_t info_count = height >= 400.f ? (std::min)(size_t{3}, info_lines.size()) : 0;
     const float header = spacious ? 66.f : 39.f;
     const float footerHeight = (portrait ? 36.f : 21.f) + (details ? 58.f : 0.f) + 19.f*info_count;
     const auto& strip=items[rows.front().item].callbacks;
@@ -668,8 +668,9 @@ void capture_key(const victory_mod_frame* frame) {
     }
     for(unsigned key=1;key<255;++key) {
         if(!frame->key_pressed(key)) continue;
-        if(key==VK_ESCAPE) { capture_binding.clear(); status="Hazır"; return; }
-        const bool remove=key==VK_BACK && capture_binding.starts_with("action.");
+        const bool is_action = capture_binding.starts_with("action.");
+        if(key==VK_ESCAPE && !is_action) { capture_binding.clear(); status="Hazır"; return; }
+        const bool remove=(key==VK_BACK || key==VK_ESCAPE) && is_action;
         if(!remove && !allowed(key)) continue;
         unsigned mods = 0;
         if(frame->key_down(VK_CONTROL)) mods |= ModCtrl;

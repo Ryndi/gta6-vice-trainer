@@ -128,6 +128,12 @@ int main() {
     vh::invoke<void>(kSetModelAsNoLongerNeeded, sample_key);
     require(last_released_model == sample_key);
 
+    // Model max speed cache + live stats readback.
+    int out_kmh = 0, out_body = 0;
+    require(live_stats(&out_kmh, &out_body) == 0);
+    record_model_speed(kStaticCatalog[0].model, 218);
+    require(control(7, 0, 1) == 218);
+
     std::printf("Vehicle spawn tests passed (%d static models across %d categories)\n",
         static_count, kCategoryCount);
     return 0;

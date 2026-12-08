@@ -83,6 +83,10 @@ extern "C" __declspec(dllexport) int vehicleSpawnInfo(
         out_internal, internal_cap) ? 1 : 0;
 }
 
+extern "C" __declspec(dllexport) int vehicleSpawnStats(int* max_speed_kmh, int* body_pct) {
+    return vehicle_spawn::live_stats(max_speed_kmh, body_pct);
+}
+
 namespace {
 bool refill_focus(Ped ped) {
     bool increased = false;
@@ -187,8 +191,9 @@ void runVitals() {
             }
             item_result=increased ? 1 : -1;
         }
-        vehicle_spawn::tick(ped);
         extension::tick(ped);
+        vehicle_spawn::tick(ped,
+            vehicle_target::explicit_selection ? vehicle_target::selected.vehicle : Entity{});
         WAIT(0);
     }
 }

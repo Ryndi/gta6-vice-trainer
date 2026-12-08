@@ -415,3 +415,7 @@
 {"Tren","Trains"}, {"Diğer","Other"},
 {"%s envantere eklenemedi","Could not add %s to your inventory."},
 {"%s: verme isteği işlendi, miktar artışı doğrulanamadı","%s: request processed, but quantity increase could not be confirmed."},
+{"Maks. hız %d km/sa     Gövde %%%d","Max speed %d km/h     Body %d%%"},
+{"Maks. hız %d km/sa","Max speed %d km/h"},
+{"Gövde %%%d","Body %d%%"},
+{"Seçili aracı önünde oluşturur (Shift: 10 atla) | Maks. hız: ~%d km/sa","Spawn selected vehicle ahead (Shift: jump 10) | Max speed: ~%d km/h"},

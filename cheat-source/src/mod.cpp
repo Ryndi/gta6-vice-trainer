@@ -150,6 +150,27 @@ void VICTORY_MOD_CALL position_line(void*, char* out, size_t size) {
     }
 }
 
+void VICTORY_MOD_CALL vehicle_stats_line(void*, char* out, size_t size) {
+    auto module = GetModuleHandleW(L"PlayerVitals.dll");
+    using Fn = int(*)(int*, int*);
+    const auto fn = module ? reinterpret_cast<Fn>(GetProcAddress(module, "vehicleSpawnStats")) : nullptr;
+    int max_kmh = 0;
+    int body_pct = -1;
+    if (!fn || !fn(&max_kmh, &body_pct)) {
+        if (size) out[0] = '\0';
+        return;
+    }
+    if (max_kmh > 0 && body_pct >= 0) {
+        local_format(out, size, "Maks. hız %d km/sa     Gövde %%%d", max_kmh, body_pct);
+    } else if (max_kmh > 0) {
+        local_format(out, size, "Maks. hız %d km/sa", max_kmh);
+    } else if (body_pct >= 0) {
+        local_format(out, size, "Gövde %%%d", body_pct);
+    } else if (size) {
+        out[0] = '\0';
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Teleport
 // ---------------------------------------------------------------------------
@@ -1040,6 +1061,17 @@ void VICTORY_MOD_CALL spawn_enter_value(void*, char* out, size_t size) {
 
 const char* VICTORY_MOD_CALL spawn_describe(void*) {
     if (vehicle_spawn_vitals_ready()) {
+        const int count = vehicle_spawn_control(1, spawn_category, 0);
+        if (count > 0) {
+            const int idx = (spawn_item_index % count + count) % count;
+            const int kmh = vehicle_spawn_control(7, spawn_category, idx);
+            if (kmh > 0) {
+                static char desc_buf[200];
+                local_format(desc_buf, sizeof(desc_buf),
+                    "Seçili aracı önünde oluşturur (Shift: 10 atla) | Maks. hız: ~%d km/sa", kmh);
+                return desc_buf;
+            }
+        }
         return local_text("Seçili aracı önünde oluşturur. Shift ile listede onar onar ilerlersin.");
     }
     return local_text("Seçtiğin aracı yanında oluşturur.");
@@ -1605,6 +1637,7 @@ void VICTORY_MOD_CALL on_load(const victory_mod_host_api* host) {
     current_page=extras::Home;
     menu->add_info(wallet_line, nullptr);
     menu->add_info(position_line, nullptr);
+    menu->add_info(vehicle_stats_line, nullptr);
     victory_menu_item section{};
     section.struct_size=sizeof(section); section.label="Kategori";
     section.description="Sağ/sol ile kategori değiştir. Enter sonraki kategoriyi açar.";

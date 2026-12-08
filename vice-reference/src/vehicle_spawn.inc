@@ -69,6 +69,8 @@ constexpr uint64_t kGetGroundZ = 0x9CE61954D5D63565ull;
 constexpr uint64_t kGetWaterHeight = 0xD77EC09603574DC0ull;
 constexpr uint64_t kSetVehicleOnGround = 0xFE1F80AD8D9CCCDAull;
 constexpr uint64_t kRemoveVehicleMod = 0xBAF45734DD937C4Eull;
+constexpr uint64_t kGetVehicleEstimatedMaxSpeed = 0x6EAD60F401AD0CBBull;
+constexpr uint64_t kGetVehicleBodyHealth = 0x81CC3E91BDEEC47Aull;
 
 enum StatusCode : int {
     StatusPending = 0,
@@ -156,6 +158,11 @@ QueuedRequest g_queued{};
 WorkState g_work{};
 std::atomic<int> g_terminal_status{0};
 std::atomic<bool> g_busy{false};
+std::atomic<bool> g_live_valid{false};
+std::atomic<int> g_live_max_speed_kmh{0};
+std::atomic<int> g_live_body_pct{0};
+std::vector<std::pair<uint64_t, int>> g_model_max_speeds;
+ULONGLONG g_last_stats_sample{0};
 
 std::vector<RuntimeEntry> g_runtime_models;
 std::vector<uint64_t> g_known_models;
@@ -482,7 +489,7 @@ Vector3 compute_spawn_target(Ped ped, uint64_t model, float& out_heading, bool& 
     if (out_is_boat && nativeExists(kGetWaterHeight)) {
         for (float d : {distance, 14.0f, 24.0f, 38.0f}) {
             Vector3 probe{pos.x + fx * d, pos.y + fy * d, pos.z + 5.0f, 0.0f};
-            float water_z = 0.0f;
+            alignas(16) float water_z = 0.0f;
             if (vh::invoke<BOOL>(kGetWaterHeight, probe, reinterpret_cast<Any>(&water_z)) &&
                 std::isfinite(water_z) && std::abs(water_z - pos.z) < 25.0f) {
                 target.x = probe.x;
@@ -494,8 +501,8 @@ Vector3 compute_spawn_target(Ped ped, uint64_t model, float& out_heading, bool& 
     }
     if (!out_is_boat && nativeExists(kGetGroundZ)) {
         Vector3 probe{target.x, target.y, pos.z + 50.0f, 0.0f};
-        float ground_z = 0.0f;
-        Vector3 normal{};
+        alignas(16) float ground_z = 0.0f;
+        alignas(16) Vector3 normal{};
         if (vh::invoke<BOOL>(kGetGroundZ, probe, reinterpret_cast<Any>(&ground_z), reinterpret_cast<Any>(&normal)) &&
             std::isfinite(ground_z) && std::abs(ground_z - pos.z) < 12.0f) {
             target.z = ground_z + 0.4f;
@@ -554,8 +561,76 @@ int find_spawned_vehicle(Entity& out_vehicle) {
     return 0;
 }
 
-void tick(Ped ped) {
+void record_model_speed(uint64_t model, int kmh) {
+    if (!model || kmh <= 0 || kmh > 999) return;
+    std::lock_guard<std::mutex> lock(g_mutex);
+    for (auto& kv : g_model_max_speeds) {
+        if (kv.first == model) {
+            kv.second = kmh;
+            return;
+        }
+    }
+    g_model_max_speeds.emplace_back(model, kmh);
+}
+
+int cached_model_speed_kmh(int category, int index) {
+    uint64_t model = 0;
+    char unused[4]{};
+    if (!info_for(category, index, &model, unused, sizeof(unused), unused, sizeof(unused)) || !model) {
+        return 0;
+    }
+    std::lock_guard<std::mutex> lock(g_mutex);
+    for (const auto& kv : g_model_max_speeds) {
+        if (kv.first == model) return kv.second;
+    }
+    return 0;
+}
+
+void sample_live_stats(Ped ped, Entity preferred_vehicle) {
+    const ULONGLONG now = GetTickCount64();
+    if (now - g_last_stats_sample < 150) return;
+    g_last_stats_sample = now;
+
+    Entity veh = preferred_vehicle;
+    if ((!veh.valid() || !vh::invoke<BOOL>(kDoesEntityExist, veh)) && ped.valid() &&
+        nativeExists(kCurrentVehicle)) {
+        veh = vh::invoke<Entity>(kCurrentVehicle, ped, FALSE);
+    }
+    if (!veh.valid() || !vh::invoke<BOOL>(kDoesEntityExist, veh)) {
+        g_live_valid.store(false, std::memory_order_release);
+        return;
+    }
+    int max_kmh = 0;
+    if (nativeExists(kGetVehicleEstimatedMaxSpeed)) {
+        const float mps = vh::invoke<float>(kGetVehicleEstimatedMaxSpeed, veh);
+        if (std::isfinite(mps) && mps > 0.0f && mps < 300.0f) {
+            max_kmh = static_cast<int>(std::lround(mps * 3.6f));
+            if (nativeExists(kEntityModel)) {
+                const uint64_t model = vh::invoke<uint64_t>(kEntityModel, veh);
+                record_model_speed(model, max_kmh);
+            }
+        }
+    }
+    int body_pct = -1;
+    if (nativeExists(kGetVehicleBodyHealth)) {
+        const float h = vh::invoke<float>(kGetVehicleBodyHealth, veh);
+        if (std::isfinite(h) && h >= 0.0f) {
+            const float pct = h <= 1.05f ? h * 100.0f : h * 0.1f;
+            body_pct = std::clamp(static_cast<int>(std::lround(pct)), 0, 100);
+        }
+    }
+    if (max_kmh > 0 || body_pct >= 0) {
+        g_live_max_speed_kmh.store(max_kmh, std::memory_order_release);
+        g_live_body_pct.store(body_pct, std::memory_order_release);
+        g_live_valid.store(true, std::memory_order_release);
+    } else {
+        g_live_valid.store(false, std::memory_order_release);
+    }
+}
+
+void tick(Ped ped, Entity preferred_vehicle = Entity{}) {
     runtime_catalog_tick(ped);
+    sample_live_stats(ped, preferred_vehicle);
 
     QueuedRequest req{};
     {
@@ -668,6 +743,12 @@ void tick(Ped ped) {
         g_work.post_started_at = now;
 
         // Release model right away now that the entity exists.
+        if (nativeExists(kGetVehicleEstimatedMaxSpeed)) {
+            const float mps = vh::invoke<float>(kGetVehicleEstimatedMaxSpeed, spawned);
+            if (std::isfinite(mps) && mps > 0.0f && mps < 300.0f) {
+                record_model_speed(g_work.model, static_cast<int>(std::lround(mps * 3.6f)));
+            }
+        }
         vh::invoke<void>(kSetModelAsNoLongerNeeded, g_work.model);
         g_work.model = 0;
 
@@ -738,6 +819,7 @@ void release() {
     }
     g_busy.store(false, std::memory_order_release);
     g_terminal_status.store(0, std::memory_order_release);
+    g_live_valid.store(false, std::memory_order_release);
 }
 
 int enqueue(int category, int index, bool enter_vehicle) {
@@ -767,8 +849,16 @@ int control(int op, int arg1, int arg2) {
     case 3: return g_terminal_status.exchange(0, std::memory_order_acq_rel);
     case 4: return g_busy.load(std::memory_order_acquire) ? 1 : 0;
     case 5: return kCategoryCount;
+    case 7: return cached_model_speed_kmh(arg1, arg2);
     default: return 0;
     }
+}
+
+int live_stats(int* max_speed_kmh, int* body_pct) {
+    if (!g_live_valid.load(std::memory_order_acquire)) return 0;
+    if (max_speed_kmh) *max_speed_kmh = g_live_max_speed_kmh.load(std::memory_order_acquire);
+    if (body_pct) *body_pct = g_live_body_pct.load(std::memory_order_acquire);
+    return 1;
 }
 
 } // namespace vehicle_spawn
