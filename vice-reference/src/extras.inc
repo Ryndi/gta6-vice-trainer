@@ -575,19 +575,23 @@ void tick(Ped p) {
                 const Vector3 pos = ENTITY::GET_ENTITY_COORDS(target, TRUE);
                 if (finitePosition(pos)) FIRE::ADD_EXPLOSION(pos, 2, 1.0f, TRUE, FALSE, 0.5f);
             }
-        } else if (nativeExists(0x13D4BE90ACAD1FDAull) && nativeExists(0x7A22D9359FD97A42ull) &&
+        } else if (nativeExists(0xF467A691A6ACDFDFull) && nativeExists(0xA7D6A859FDAD2D4Aull) &&
                    nativeExists(0xC22B06F181160A27ull) && nativeExists(0xAEF704E212175383ull)) {
             const auto before = nativeFailureCount();
-            const Vector3 cam = CAM::GET_FINAL_RENDERED_CAM_COORD();
-            const Vector3 rot = CAM::GET_FINAL_RENDERED_CAM_ROT(2);
-            if (nativeFailureCount() == before && finitePosition(cam) &&
+            const Vector3 cam = CAM::GET_GAMEPLAY_CAM_COORD();
+            const Vector3 rot = CAM::GET_GAMEPLAY_CAM_ROT(2);
+            const Vector3 pedPos = ENTITY::GET_ENTITY_COORDS(p, TRUE);
+            if (nativeFailureCount() == before && finitePosition(cam) && finitePosition(pedPos) &&
                 std::isfinite(rot.x) && std::isfinite(rot.z)) {
-                constexpr float deg_to_rad = 0.0174532925f;
-                const float rx = rot.x * deg_to_rad;
-                const float rz = rot.z * deg_to_rad;
+                // Scarlett gameplay camera rotation is already in radians.
+                const float rx = rot.x;
+                const float rz = rot.z;
                 const float cx = std::cos(rx);
                 const Vector3 dir{-std::sin(rz) * cx, std::cos(rz) * cx, std::sin(rx), 0.f};
-                const Vector3 from{cam.x + dir.x * 1.5f, cam.y + dir.y * 1.5f, cam.z + dir.z * 1.5f, 0.f};
+                const float pedProj = (pedPos.x - cam.x) * dir.x + (pedPos.y - cam.y) * dir.y +
+                    (pedPos.z - cam.z) * dir.z;
+                const float startDist = std::clamp(pedProj, 1.0f, 12.0f);
+                const Vector3 from{cam.x + dir.x * startDist, cam.y + dir.y * startDist, cam.z + dir.z * startDist, 0.f};
                 const Vector3 to{cam.x + dir.x * 250.f, cam.y + dir.y * 250.f, cam.z + dir.z * 250.f, 0.f};
                 const int probe = SHAPETEST::START_SHAPE_TEST_LOS_PROBE(from, to, -1, p, 0);
                 if (nativeFailureCount() == before && probe > 0) {

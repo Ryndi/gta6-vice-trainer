@@ -23,12 +23,24 @@ std::atomic<bool> healthAvailable{false}, staminaAvailable{false};
 namespace {
 std::atomic<uint32_t> hand_request{}, item_request{}, item_watch_type{};
 std::atomic<int> item_result{}, item_watch_count{-1};
+std::atomic<bool> item_polling{false};
 std::atomic<ULONGLONG> item_deadline{}, hand_deadline{};
 std::atomic<uint32_t> equipped_query{};
+struct ItemPollState {
+    uint32_t type{0};
+    Ped ped{};
+    int before_ammo{0};
+    int before_inv{-1};
+    bool retried{false};
+    ULONGLONG started_at{0};
+} item_poll{};
 }
 extern "C" __declspec(dllexport) int inventoryControl(int action, uint32_t type) {
     if (action==2) {
-        if (GetTickCount64()>item_deadline && item_request.exchange(0)) return -1;
+        if (GetTickCount64()>item_deadline && (item_request.exchange(0) || item_polling.load())) {
+            item_polling=false;
+            return -1;
+        }
         return item_result.exchange(0);
     }
     if (action==3) {
@@ -50,8 +62,8 @@ extern "C" __declspec(dllexport) int inventoryControl(int action, uint32_t type)
         hand_request.store(type);
         return 1;
     }
-    if (item_request.load()) return 0;
-    item_deadline=GetTickCount64()+5000;
+    if (item_request.load() || item_polling.load()) return 0;
+    item_deadline=GetTickCount64()+4000;
     item_result=0;
     uint32_t empty=0;
     return item_request.compare_exchange_strong(empty,type);
@@ -178,18 +190,68 @@ void runVitals() {
             }
             item_watch_count.store(count);
         }
-        if (auto type=item_request.exchange(0)) {
-            bool increased=false;
-            if (GetTickCount64()<=item_deadline && ped.valid() && nativeExists(0xAA86B93EC62DDFCEull) && nativeExists(0xEE189281A02E1E0Full)) {
-                const int before=WEAPON::GET_PED_AMMO_BY_TYPE(ped,type);
-                if (before>=0 && before<INT_MAX) {
-                    for (uint32_t reason : {0xE4DF46D5u, 0u, 0x3B8F078Au}) {
-                        WEAPON::SET_PED_AMMO_BY_TYPE(ped,type,before+1,reason);
-                        if (WEAPON::GET_PED_AMMO_BY_TYPE(ped,type)>before) { increased=true; break; }
-                    }
+        auto read_item_counts=[&](uint32_t t, int& ammo_out, int& inv_out) {
+            ammo_out=-1;
+            inv_out=-1;
+            if (!ped.valid()) return;
+            if (nativeExists(0xAA86B93EC62DDFCEull)) {
+                const auto before=nativeFailureCount();
+                const int val=WEAPON::GET_PED_AMMO_BY_TYPE(ped,t);
+                if (nativeFailureCount()==before) ammo_out=val;
+            }
+            if (nativeExists(0x5C09919CEC2DCB5Dull) && nativeExists(0x0368842118780FA2ull)) {
+                const auto before=nativeFailureCount();
+                const int inv_id=INVENTORY::_INVENTORY_GET_INVENTORY_ID_FROM_PED(ped);
+                if (inv_id!=0 && nativeFailureCount()==before) {
+                    const int qty=INVENTORY::_INVENTORY_GET_INVENTORY_ITEM_COUNT_WITH_ITEMID(inv_id,t,FALSE);
+                    if (qty>=0 && nativeFailureCount()==before) inv_out=qty;
                 }
             }
-            item_result=increased ? 1 : -1;
+        };
+        if (auto type=item_request.exchange(0)) {
+            int before_ammo=-1, before_inv=-1;
+            read_item_counts(type, before_ammo, before_inv);
+            if (GetTickCount64()<=item_deadline && ped.valid() &&
+                nativeExists(0xEE189281A02E1E0Full) && before_ammo>=0 && before_ammo<INT_MAX) {
+                WEAPON::SET_PED_AMMO_BY_TYPE(ped,type,before_ammo+1,0);
+                item_poll={type,ped,before_ammo,before_inv,false,GetTickCount64()};
+                item_polling=true;
+            } else {
+                char msg[96]{};
+                std::snprintf(msg,sizeof(msg),"Item request rejected: type=0x%08X before_ammo=%d before_inv=%d",
+                    type, before_ammo, before_inv);
+                logLine(msg);
+                item_polling=false;
+                item_result=-1;
+            }
+        }
+        if (item_polling.load() && item_poll.type!=0) {
+            const ULONGLONG elapsed=GetTickCount64()-item_poll.started_at;
+            if (!ped.valid() || ped!=item_poll.ped || GetTickCount64()>item_deadline) {
+                item_poll={};
+                item_polling=false;
+                item_result=-1;
+            } else {
+                int cur_ammo=-1, cur_inv=-1;
+                read_item_counts(item_poll.type, cur_ammo, cur_inv);
+                if (cur_ammo>item_poll.before_ammo ||
+                    (item_poll.before_inv>=0 && cur_inv>item_poll.before_inv)) {
+                    item_poll={};
+                    item_polling=false;
+                    item_result=1;
+                } else if (!item_poll.retried && elapsed>=700) {
+                    item_poll.retried=true;
+                    WEAPON::SET_PED_AMMO_BY_TYPE(ped,item_poll.type,item_poll.before_ammo+1,0x3B8F078Au);
+                } else if (elapsed>=2800) {
+                    char msg[128]{};
+                    std::snprintf(msg,sizeof(msg),"Item add timeout: type=0x%08X before_ammo=%d cur_ammo=%d before_inv=%d cur_inv=%d",
+                        item_poll.type, item_poll.before_ammo, cur_ammo, item_poll.before_inv, cur_inv);
+                    logLine(msg);
+                    item_poll={};
+                    item_polling=false;
+                    item_result=-1;
+                }
+            }
         }
         extension::tick(ped);
         vehicle_spawn::tick(ped,

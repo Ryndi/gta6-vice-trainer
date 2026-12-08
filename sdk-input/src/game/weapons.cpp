@@ -435,50 +435,8 @@ void weapons_frame(float delta) {
 // Title thread: the give asked for from a mod runs on the very next frame.
 void weapons_title_tick() {
     if (const uint32_t item_type = item_give_request.exchange(0, std::memory_order_acq_rel); item_type != 0) {
-        const uint32_t count = item_give_count.load(std::memory_order_relaxed);
-        victory_game_result res = VICTORY_GAME_UNAVAILABLE;
-        uint32_t invalid = 0;
-        if (!local_player_entity()) {
-            res = VICTORY_GAME_NO_PLAYER;
-        } else if (read(image_base + invalid_transaction_rva, &invalid)) {
-            struct item_reward {
-                uint32_t hash;
-                float amount;
-                uint32_t flags;
-            };
-            struct reward_request {
-                uintptr_t vtable;
-                uint64_t context;
-                uint32_t type;
-                uint32_t flags;
-                uint32_t reason;
-                uint32_t reserved;
-                uint32_t capacity;
-                uint32_t count;
-                item_reward* rewards;
-                uint32_t extra_capacity;
-                uint32_t extra_count;
-                void* extra;
-            };
-            static_assert(sizeof(item_reward) == 12);
-            static_assert(sizeof(reward_request) == 0x40);
-            __try {
-                void* owner = title_function<player_inventory_fn>(player_inventory_rva)();
-                if (!owner) {
-                    res = VICTORY_GAME_NOT_READY;
-                } else {
-                    item_reward reward{item_type, static_cast<float>(count ? count : 1u), 0};
-                    reward_request req{image_base + reward_request_vtable_rva, 0, reward_grant_type, 0,
-                        reward_grant_reason, 0, 1, 1, &reward, 0, 0, nullptr};
-                    uint32_t transaction = invalid;
-                    title_function<submit_reward_fn>(submit_reward_rva)(owner, &transaction, &req, 2);
-                    res = (transaction != invalid && transaction != 0) ? VICTORY_GAME_OK : VICTORY_GAME_REFUSED;
-                }
-            } __except (EXCEPTION_EXECUTE_HANDLER) {
-                res = VICTORY_GAME_FAULT;
-            }
-        }
-        item_give_result.store(res, std::memory_order_release);
+        (void)item_type;
+        item_give_result.store(VICTORY_GAME_UNAVAILABLE, std::memory_order_release);
     }
     const uint32_t request = give_request.exchange(0, std::memory_order_acq_rel);
     if (request == 0) {
