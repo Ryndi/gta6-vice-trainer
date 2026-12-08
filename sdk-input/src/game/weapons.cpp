@@ -71,17 +71,9 @@ using give_loadout_fn = uintptr_t(__fastcall*)(uint32_t* out, uintptr_t entity, 
     uint8_t flag5, uint8_t flag6, void* callback7, void* callback8, void* callback9);
 using get_inventory_fn = uintptr_t(__fastcall*)(uint32_t entity_id);
 using add_weapon_fn = void(__fastcall*)(uintptr_t inventory_query, uint32_t* transaction, const void* request, void* callback);
-using player_inventory_fn = void*(__fastcall*)();
-using submit_reward_fn = void(__fastcall*)(void* owner, uint32_t* transaction, const void* request, uint8_t mode);
 using loadout_gate_fn = uint8_t(__fastcall*)(uintptr_t owner);
 using loadout_lookup_fn = uintptr_t(__fastcall*)(uint32_t id);
 using text_find_fn = uintptr_t(__fastcall*)(uint64_t* context, uint32_t hash, void* out);
-
-constexpr uintptr_t player_inventory_rva = 0x02EDE700;
-constexpr uintptr_t submit_reward_rva = 0x01BDFAB0;
-constexpr uintptr_t reward_request_vtable_rva = 0x0670ED20;
-constexpr uint32_t reward_grant_type = 0xBC9403C8;
-constexpr uint32_t reward_grant_reason = 0xE9458527;
 
 struct catalog_weapon {
     uint32_t type;
@@ -435,8 +427,30 @@ void weapons_frame(float delta) {
 // Title thread: the give asked for from a mod runs on the very next frame.
 void weapons_title_tick() {
     if (const uint32_t item_type = item_give_request.exchange(0, std::memory_order_acq_rel); item_type != 0) {
-        (void)item_type;
-        item_give_result.store(VICTORY_GAME_UNAVAILABLE, std::memory_order_release);
+        const uint32_t count = item_give_count.load(std::memory_order_relaxed);
+        const uint32_t amount = count ? count : 1u;
+        const uintptr_t entity = local_player_entity();
+        victory_game_result res = VICTORY_GAME_NO_PLAYER;
+        if (entity) {
+            if (guarded_give_inventory_weapon(entity, item_type, amount)) {
+                log("item %08X accepted by inventory add (x%u)", item_type, amount);
+                res = VICTORY_GAME_OK;
+            } else {
+                std::memset(&weapon_give, 0, sizeof(weapon_give));
+                *reinterpret_cast<uintptr_t*>(weapon_give.entry) = image_base + loadout_item_entry_vtable_rva;
+                // 0x1416697A0 falls back to +0x18 32-bit item key when +0x1C preset hash is 0.
+                *reinterpret_cast<uint32_t*>(weapon_give.entry + 0x18) = item_type;
+                *reinterpret_cast<uint32_t*>(weapon_give.entry + 0x24) = amount;
+                weapon_give.entries[0] = reinterpret_cast<uintptr_t>(weapon_give.entry);
+                weapon_give.id = weapon_loadout_id;
+                weapon_give.entry_list = reinterpret_cast<uintptr_t>(weapon_give.entries);
+                weapon_give.entry_count = 1;
+                const bool loadout_ok = guarded_give_loadout(entity);
+                log("item %08X inventory add refused; loadout fallback %s", item_type, loadout_ok ? "ok" : "faulted");
+                res = loadout_ok ? VICTORY_GAME_OK : VICTORY_GAME_FAULT;
+            }
+        }
+        item_give_result.store(res, std::memory_order_release);
     }
     const uint32_t request = give_request.exchange(0, std::memory_order_acq_rel);
     if (request == 0) {

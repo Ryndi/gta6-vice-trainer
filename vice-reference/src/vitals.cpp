@@ -211,9 +211,10 @@ void runVitals() {
         if (auto type=item_request.exchange(0)) {
             int before_ammo=-1, before_inv=-1;
             read_item_counts(type, before_ammo, before_inv);
+            const int target_base=(before_inv>=0 && before_inv>before_ammo) ? before_inv : before_ammo;
             if (GetTickCount64()<=item_deadline && ped.valid() &&
-                nativeExists(0xEE189281A02E1E0Full) && before_ammo>=0 && before_ammo<INT_MAX) {
-                WEAPON::SET_PED_AMMO_BY_TYPE(ped,type,before_ammo+1,0);
+                nativeExists(0xEE189281A02E1E0Full) && target_base>=0 && target_base<INT_MAX) {
+                WEAPON::SET_PED_AMMO_BY_TYPE(ped,type,target_base+1,0);
                 item_poll={type,ped,before_ammo,before_inv,false,GetTickCount64()};
                 item_polling=true;
             } else {
@@ -241,7 +242,9 @@ void runVitals() {
                     item_result=1;
                 } else if (!item_poll.retried && elapsed>=700) {
                     item_poll.retried=true;
-                    WEAPON::SET_PED_AMMO_BY_TYPE(ped,item_poll.type,item_poll.before_ammo+1,0x3B8F078Au);
+                    const int retry_base=(item_poll.before_inv>=0 && item_poll.before_inv>item_poll.before_ammo)
+                        ? item_poll.before_inv : item_poll.before_ammo;
+                    WEAPON::SET_PED_AMMO_BY_TYPE(ped,item_poll.type,retry_base+1,0x3B8F078Au);
                 } else if (elapsed>=2800) {
                     char msg[128]{};
                     std::snprintf(msg,sizeof(msg),"Item add timeout: type=0x%08X before_ammo=%d cur_ammo=%d before_inv=%d cur_inv=%d",

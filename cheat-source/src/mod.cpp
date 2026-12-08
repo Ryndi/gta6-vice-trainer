@@ -872,8 +872,12 @@ void update_supply(float delta) {
             supply_check_timer-=delta;
             if(supply_check_timer>0.0f) return;
             inventory_control(4,0);
+            if(supply_before_count>=0 && inventory_control(1,supply_type)) {
+                supply_check_timer=0.0f;
+                return;
+            }
             set_status(supply_before_count<0 ? VICTORY_MENU_GOOD : VICTORY_MENU_INFO,
-                supply_before_count<0 ? "%s envantere eklendi (+1)" : "%s: verme isteği işlendi, miktar artışı doğrulanamadı",label);
+                supply_before_count<0 ? "%s envantere eklendi (+1)" : "%s: miktar artışı doğrulanamadı",label);
             pending_supply=nullptr;
             return;
         }
@@ -890,10 +894,22 @@ void update_supply(float delta) {
             ++supply_query;
             return;
         }
-        if(result==VICTORY_GAME_OK && inventory_control(1,type)) {
-            supply_submitted=true;
-            set_status(VICTORY_MENU_INFO,"%s envantere ekleniyor...",label);
-            return;
+        if(result==VICTORY_GAME_OK) {
+            if(VICTORY_GAME_API_HAS(game,give_item) && game->give_item && game->give_item_result) {
+                supply_type=type;
+                supply_before_count=inventory_control(4,type);
+                if(game->give_item(type,1)==VICTORY_GAME_PENDING) {
+                    supply_sdk_pending=true;
+                    set_status(VICTORY_MENU_INFO,"%s envantere ekleniyor...",label);
+                    return;
+                }
+                inventory_control(4,0);
+            }
+            if(inventory_control(1,type)) {
+                supply_submitted=true;
+                set_status(VICTORY_MENU_INFO,"%s envantere ekleniyor...",label);
+                return;
+            }
         }
         set_status(VICTORY_MENU_INFO,result==VICTORY_GAME_INVALID_ARGUMENT ?
             "%s bu adla katalogda bulunamadı" : "%s: karakter veya katalog hazır değil",label);
