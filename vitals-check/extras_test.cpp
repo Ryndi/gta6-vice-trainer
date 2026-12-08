@@ -24,6 +24,7 @@ bool missNextRay=false, currentRayMisses=false;
 
 bool ignoreWrites=false;
 uint64_t speedBits=0;
+Vector3 vehicleVelocity{};
 VH_API void nativeInit(uint64_t id){currentId=id;n=0;}
 VH_API void nativePush64(uint64_t v){args[n++]=v;}
 VH_API BOOL nativeExists(uint64_t id){return id!=badId;}
@@ -76,6 +77,8 @@ VH_API uint64_t* nativeCall(){
     case 0x76C5574A88A5E358ull:cells[0]=currentStamina;break;
     case 0x76405DE098A97F2Full:if(!ignoreWrites)currentStamina=maxStamina;break;
     case 0x5ACC207E04945AEFull: cells[0]=speedBits;break;
+    case 0x95BE623A0D24F67Eull: std::memcpy(cells,&vehicleVelocity,sizeof(vehicleVelocity));break;
+    case 0x91692E90E3664484ull: if (!ignoreWrites) std::memcpy(&vehicleVelocity,args+2,sizeof(vehicleVelocity));break;
 
     case 0xDA47D31E9BE29968ull: cells[0]=entityAvailable?3:0;break;
     case 0x6C660BB25792A0F9ull: std::memcpy(cells,xyz,sizeof(xyz));break;
@@ -255,9 +258,45 @@ int main(){
     occupied={};
     check(run(ClearVehicleTarget,0,1)==ClearVehicleTarget+1,ClearVehicleTarget,0);
     check(run(Nearest,0,3)==Nearest+1 && seatWrite==vehicle_access::nearby,Nearest,0);
-    check(extraControl(0,CarJump,0)==1 && extraControl(0,Clock,0)==1,CarJump,0);
+    vehicleVelocity={3,4,20,0};
+    check(extraControl(4,0,0)==1 && extraControl(submit_action,CarJump,0)==1 &&
+        extraControl(submit_action,CarJump,0)==1 && extraControl(submit_action,Clock,0)==1,CarJump,0);
     extension::tick(player);
-    check(extraControl(2,0,0)==Clock+1,Clock,0);
+    check(vehicleVelocity.x==3 && vehicleVelocity.y==4 && vehicleVelocity.z==34,CarJump,0);
+    check(extraControl(tagged_results,0,0)==0,CarJump,1);
+    extension::tick(player);
+    check(vehicleVelocity.z==48,CarJump,1);
+    extension::tick(player);
+    const auto jump_result=(CarJump+1)*256+128+CarJump+1;
+    check(extraControl(tagged_results,0,0)==jump_result,CarJump,2);
+    check(extraControl(tagged_results,0,0)==jump_result,CarJump,3);
+    check(extraControl(tagged_results,0,0)==(Clock+1)*256+128+Clock+1,Clock,0);
+    check(extraControl(submit_action,CarJump,0)==1,CarJump,4);
+    extension::tick(player);
+    check(extraControl(2,0,0)==jump_speed_limit,CarJump,4);
+    vehicleVelocity={3,4,0,0};
+    ignoreWrites=true;
+    check(extraControl(submit_action,CarJump,0)==1,CarJump,5);
+    extension::tick(player);
+    testMillis+=350;
+    extension::tick(player);
+    check(extraControl(2,0,0)==-7,CarJump,5);
+    ignoreWrites=false;
+    check(extraControl(4,1,0)==1 && extraControl(submit_action,Scatter,toggle_at_execution)==1 &&
+        extraControl(submit_action,Scatter,toggle_at_execution)==duplicate_request,Scatter,1);
+    check(extraControl(4,0,0)==1 && extraControl(submit_action,Scatter,toggle_at_execution)==1,Scatter,2);
+    const int scatter_before=extraControl(1,Scatter,0);
+    extension::tick(player);
+    check(extraControl(1,Scatter,0)==!scatter_before && extraControl(2,0,0)==Scatter+1,Scatter,3);
+    extension::tick(player);
+    check(extraControl(1,Scatter,0)==scatter_before && extraControl(2,0,0)==Scatter+1,Scatter,4);
+    for (size_t i=0; i<extension::maxQueueSize; ++i)
+        check(extraControl(submit_action,Clock,0)==1,Clock,1);
+    check(extraControl(submit_action,Clock,0)==queue_full,Clock,2);
+    testMillis+=6000;
+    for (size_t i=0; i<extension::maxQueueSize; ++i)
+        check(extraControl(tagged_results,0,0)==(Clock+1)*256+128-9,Clock,3);
+    check(extraControl(tagged_results,0,0)==0,Clock,4);
     ready=false;check(!extraControl(0,Clock,0),Clock,0);
     std::printf("%d action and state checks passed\n",checks);
 }

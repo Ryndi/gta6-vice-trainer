@@ -1019,7 +1019,7 @@ namespace ENTITY {
 	// corroborated
 	static inline float GET_ENTITY_SPEED(Entity p0) { return vh::invoke<float>(0x5ACC207E04945AEFull, p0); }
 	// corroborated
-	static inline Vector3 GET_ENTITY_SPEED_VECTOR(Vector3 p0, BOOL p1) { return vh::invoke<Vector3>(0x95BE623A0D24F67Eull, p0, p1); }
+	static inline Vector3 GET_ENTITY_SPEED_VECTOR(Entity p0, BOOL p1) { return vh::invoke<Vector3>(0x95BE623A0D24F67Eull, p0, p1); }
 	// corroborated
 	static inline float GET_ENTITY_SUBMERGED_LEVEL(Entity p0) { return vh::invoke<float>(0xC02617CEB5883C08ull, p0); }
 	// corroborated

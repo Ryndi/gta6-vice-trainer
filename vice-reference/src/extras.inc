@@ -11,35 +11,44 @@ namespace extension {
 using namespace extras;
 constexpr int idle = -1;
 constexpr ULONGLONG maxQueueAgeMs = 5000;
-constexpr size_t maxQueueSize = 16;
+constexpr size_t maxQueueSize = 32;
+constexpr size_t maxResults = 128;
 struct QueuedAction {
     int encoded = idle;
     ULONGLONG queuedAt = 0;
 };
 std::deque<QueuedAction> commandQueue;
+std::deque<int> completedActions;
 std::mutex commandMutex;
 std::atomic<bool> spamProtection{true};
 
-bool enqueueAction(int encoded) {
+int enqueueAction(int encoded) {
     std::lock_guard<std::mutex> lock(commandMutex);
-    if (commandQueue.size() >= maxQueueSize) return false;
+    if (commandQueue.size() >= maxQueueSize || completedActions.size()+commandQueue.size() >= maxResults-1)
+        return queue_full;
     if (spamProtection.load(std::memory_order_relaxed)) {
         for (const auto& entry : commandQueue) {
-            if (entry.encoded == encoded) return false;
+            if (entry.encoded == encoded) return duplicate_request;
         }
     }
     commandQueue.push_back({encoded, GetTickCount64()});
-    return true;
+    return 1;
 }
-bool expireAction() {
+void completeAction(int id,int result) {
     std::lock_guard<std::mutex> lock(commandMutex);
-    const ULONGLONG now = GetTickCount64();
-    bool expired = false;
-    while (!commandQueue.empty() && now - commandQueue.front().queuedAt >= maxQueueAgeMs) {
+    completedActions.push_back((id+1)*256+128+result);
+}
+int nextResult(bool tagged) {
+    std::lock_guard<std::mutex> lock(commandMutex);
+    int value=0;
+    if (!completedActions.empty()) {
+        value=completedActions.front();
+        completedActions.pop_front();
+    } else if (!commandQueue.empty() && GetTickCount64()-commandQueue.front().queuedAt>=maxQueueAgeMs) {
+        value=(commandQueue.front().encoded/16+1)*256+128-9;
         commandQueue.pop_front();
-        expired = true;
     }
-    return expired;
+    return !tagged && value ? value%256-128 : value;
 }
 QueuedAction takeAction() {
     std::lock_guard<std::mutex> lock(commandMutex);
@@ -48,7 +57,6 @@ QueuedAction takeAction() {
     commandQueue.pop_front();
     return next;
 }
-std::atomic<int> completion{0};
 std::atomic<int> activeOptions[Count]{};
 bool lastJump = false;
 Ped lastPed{};
@@ -102,6 +110,7 @@ bool finitePosition(Vector3 v) {
     return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z);
 }
 constexpr int deferred = -8;
+constexpr float carJumpImpulse = 14.f, carJumpMaxSpeed = 48.f;
 struct PendingCheck {
     Id id=Count;
     int option=0;
@@ -159,6 +168,11 @@ int checkEffect(Ped p) {
             (c.id==Nearest || c.id==Doors || c.id==RemoveTracker);
         if(!access_check && !c.camera_targeted && !ENTITY::DOES_ENTITY_EXIST(c.target))return -7;
         switch(c.id){
+        case CarJump: {
+            const auto velocity=ENTITY::GET_ENTITY_SPEED_VECTOR(c.target,FALSE);
+            if (finitePosition(velocity) && velocity.z>c.destination.z+.5f) return CarJump+1;
+            return elapsed>=300 ? -7 : deferred;
+        }
         case Repair: {
             const float engine=VEHICLE::GET_VEHICLE_ENGINE_HEALTH(c.target);
             const float body=VEHICLE::GET_VEHICLE_BODY_HEALTH(c.target);
@@ -330,7 +344,18 @@ int apply(Id id,int opt,Ped p) {
         return observe_vehicle(v,{speed,0,0,0});}
     case Stop: VEHICLE::SET_VEHICLE_FORWARD_SPEED(v,0.f,FALSE);
         ENTITY::SET_ENTITY_VELOCITY(v,{0,0,0,0});return observe_vehicle(v);
-    case CarJump: PHYSICS::ACTIVATE_PHYSICS(v);if(nativeFailureCount()!=failuresBefore)return -6;push(v,ENTITY::GET_ENTITY_SPEED(v),14.f);break;
+    case CarJump: {
+        if (!nativeExists(0x95BE623A0D24F67Eull)) return -6;
+        auto velocity=ENTITY::GET_ENTITY_SPEED_VECTOR(v,FALSE);
+        if (!finitePosition(velocity) || nativeFailureCount()!=failuresBefore) return -6;
+        if (velocity.z>=carJumpMaxSpeed-1.f) return jump_speed_limit;
+        PHYSICS::ACTIVATE_PHYSICS(v);
+        if (nativeFailureCount()!=failuresBefore) return -6;
+        const float previous=velocity.z;
+        velocity.z=(std::min)(carJumpMaxSpeed,(std::max)(0.f,previous)+carJumpImpulse);
+        ENTITY::SET_ENTITY_VELOCITY(v,velocity);
+        return observe_vehicle(v,{0,0,previous,0});
+    }
     case Doors: if(opt==0){for(int i=0;i<6;++i) VEHICLE::SET_VEHICLE_DOOR_OPEN(v,i,FALSE,FALSE);}
         else if(opt==1) VEHICLE::SET_VEHICLE_DOORS_SHUT(v,FALSE);
         else VEHICLE::SET_VEHICLE_DOORS_LOCKED(v,opt==2?2:1);break;
@@ -447,23 +472,25 @@ void tick(Ped p) {
         if(nativeFailureCount()!=before)result=-6;
         if(result!=deferred){
             if (pending.camera_targeted || pending.id==SelectVehicleTarget) vehicle_target::publish(p);
-            pending={};completion=result;
+            const auto id=pending.id;
+            pending={};
+            completeAction(id,result);
         }
     }
-    while (pending.id == Count) {
-        auto queued=takeAction();
-        if(queued.encoded==idle) break;
+    if (const auto queued=pending.id==Count ? takeAction() : QueuedAction{}; queued.encoded!=idle) {
+        const auto id=Id(queued.encoded/16);
+        const int option=queued.encoded%16;
         auto before=nativeFailureCount();
         int result;
         if(GetTickCount64()-queued.queuedAt>=maxQueueAgeMs) result=-9;
         else if(lastPed.valid() && p!=lastPed && queued.encoded!=Nitro*16) result=-1;
-        else result=apply(Id(queued.encoded/16),queued.encoded%16,p);
+        else result=apply(id,option==toggle_at_execution ? !activeOptions[id].load() : option,p);
         if(nativeFailureCount()!=before && queued.encoded/16!=AllVitals){pending={};result=-6;}
         if(result!=deferred){
             if (vehicle_target::explicit_selection && p.valid() &&
                 features[queued.encoded/16].page==extras::Vehicle)
                 vehicle_target::publish(p);
-            completion=result;
+            completeAction(id,result);
         }
     }
     static ULONGLONG last_target_refresh=0;
@@ -647,16 +674,16 @@ void tick(Ped p) {
 }
 extern "C" __declspec(dllexport) int extraControl(int operation,int id,int option) {
     using namespace extension;
-    if(operation==2){
-        int result=completion.exchange(0);
-        if(result)return result;
-        return expireAction() ? -9 : 0;
-    }
+    if(operation==2)return nextResult(false);
+    if(operation==tagged_results)return option==1 ? 1 : nextResult(true);
     if(operation==3)return vehicle_target::view(id);
     if(operation==4){ spamProtection.store(id!=0,std::memory_order_relaxed); return 1; }
     if(id<0 || id>=Count)return 0;
     if(operation==1)return activeOptions[id];
-    if(operation!=0 || (!ready.load() && !(id==Nitro && !option)) ||
-        option<0 || option>=(std::max)(1,features[id].count))return 0;
-    return enqueueAction(id*16+option);
+    if(operation!=0 && operation!=submit_action)return 0;
+    const bool toggle=operation==submit_action && option==toggle_at_execution && features[id].toggle;
+    if ((!ready.load() && !(id==Nitro && (!option || (toggle && activeOptions[id].load())))) ||
+        (!toggle && (option<0 || option>=(std::max)(1,features[id].count))))return 0;
+    const int result=enqueueAction(id*16+option);
+    return operation==0 ? result==1 : result;
 }

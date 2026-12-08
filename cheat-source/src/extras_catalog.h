@@ -5,6 +5,8 @@ namespace extras {
 inline constexpr bool vehicle_access_enabled = true;
 enum Page { Home, Movement, Vehicle, Player, World, Settings, PageCount };
 inline constexpr int partial_vitals = -17;
+inline constexpr int queue_full = -18, duplicate_request = -19, jump_speed_limit = -20;
+inline constexpr int tagged_results = 5, submit_action = 6, toggle_at_execution = 15;
 enum Id { Jump, Run, Launch, Step, Partner, Bring, Repair, Wash, Tyres, Flip, Boost, Stop, CarJump, Doors, Engine, Headlights, AutoRepair, Nearest, Kit, Stars, AllVitals, Clock, ShiftClock, FreezeClock, Slow, Weather, Gravity, Traffic, Peds, Scatter, Radio, Camera, Effects, RemoveTracker, DisableAlarm, Refuel, Nitro, ExplosiveAmmo, OneShotKill, Noclip, SelectVehicleTarget, ClearVehicleTarget, Count };
 struct Feature { Page page; const char* label; const char* description; const char* choices[13]; int count; bool toggle; };
 inline constexpr Feature features[] = {

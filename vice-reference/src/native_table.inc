@@ -254,7 +254,7 @@
 {0x9749C5EA51F1FB46ull, "GET_ENTITY_ROTATION_VELOCITY", "v", "v", "inferred-medium"},
 {0x5B4D4934A2E49B9Eull, "GET_ENTITY_SCRIPT", "e", "h", "inferred-high"},
 {0x5ACC207E04945AEFull, "GET_ENTITY_SPEED", "e", "f", "corroborated"},
-{0x95BE623A0D24F67Eull, "GET_ENTITY_SPEED_VECTOR", "vb", "v", "corroborated"},
+{0x95BE623A0D24F67Eull, "GET_ENTITY_SPEED_VECTOR", "eb", "v", "corroborated"},
 {0xC02617CEB5883C08ull, "GET_ENTITY_SUBMERGED_LEVEL", "e", "f", "corroborated"},
 {0x5B994B1F68096953ull, "GET_ENTITY_TYPE", "e", "h", "corroborated"},
 {0xAE9F3C41A9C67419ull, "GET_ENTITY_UPRIGHT_VALUE", "e", "f", "verified-medium"},

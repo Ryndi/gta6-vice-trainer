@@ -13,6 +13,7 @@
 #include <cstdio>
 #include <cstring>
 #include <string>
+#include <utility>
 
 namespace {
 
@@ -1453,6 +1454,13 @@ int extra_control(int operation, int id=0, int option=0) {
     }
     return control ? control(operation,id,option) : 0;
 }
+int submit_extra(int action,int option,bool toggle=false) {
+    if (extra_control(extras::tagged_results,0,1)==1)
+        return extra_control(extras::submit_action,action,toggle ? extras::toggle_at_execution : option);
+    const int result=extra_control(0,action,option);
+    if(result) pending_extra=action;
+    return result;
+}
 void VICTORY_MOD_CALL page_adjust(void*,int direction,int,int) {
     const int pages=settings_available ? extras::PageCount : extras::Settings;
     current_page = (current_page + direction + pages) % pages;
@@ -1487,8 +1495,8 @@ void update_wanted_reset() {
         int target=wanted_reset.target;
         if (!finish_wanted_reset()) {set_status(VICTORY_MENU_BAD,"Önceki aranma modu geri yüklenemedi");return;}
         if (target==0) {set_status(VICTORY_MENU_GOOD,"Kovalamaca bitti: 0 yıldız");return;}
-        if (extra_control(0,extras::Stars,target)) pending_extra=extras::Stars;
-        else set_status(VICTORY_MENU_BAD,"Kovalamaca bitti ancak %d yıldız istenemedi",target);
+        if (submit_extra(extras::Stars,target)!=1)
+            set_status(VICTORY_MENU_BAD,"Kovalamaca bitti ancak %d yıldız istenemedi",target);
     } else if (GetTickCount64()-wanted_reset.started >= 10000) {
         bool restored=finish_wanted_reset();
         set_status(VICTORY_MENU_BAD,restored ? "Kovalamaca oyunda hâlâ sürüyor" : "Önceki aranma modu geri yüklenemedi");
@@ -1496,7 +1504,7 @@ void update_wanted_reset() {
 }
 void VICTORY_MOD_CALL extra_apply(void* u) {
     auto& state=*static_cast<ExtraRow*>(u);
-    if(spam_protection_on() && wanted_reset.target>=0) { set_status(VICTORY_MENU_INFO,"Önceki işlem sürüyor"); return; }
+    if(state.id==extras::Stars && wanted_reset.target>=0) { set_status(VICTORY_MENU_INFO,"Önceki işlem sürüyor"); return; }
     const auto& spec=extras::features[state.id];
     int option=spec.toggle ? !extra_control(1,state.id) : state.choice;
     if (state.id == extras::Launch) {
@@ -1546,9 +1554,16 @@ void VICTORY_MOD_CALL extra_apply(void* u) {
         }
         if(status.level==option){set_status(VICTORY_MENU_INFO,"Zaten %d yıldız var",option);return;}
     }
-    if(!extra_control(0,state.id,option)) { set_status(VICTORY_MENU_BAD,"Hikâye karakterinin ve oyuncu modülünün hazır olmasını bekle"); return; }
-    pending_extra=state.id;
-    set_status(VICTORY_MENU_INFO,"%s için istek gönderildi%s%s", spec.label, spec.count ? " - " : "", spec.count ? spec.choices[option] : "");
+    const int accepted=submit_extra(state.id,option,spec.toggle);
+    if(accepted!=1) {
+        set_status(accepted==extras::duplicate_request ? VICTORY_MENU_INFO : VICTORY_MENU_BAD,
+            accepted==extras::duplicate_request ? "Aynı komut zaten sırada" :
+            accepted==extras::queue_full ? "Komut kuyruğu dolu. Bekleyen isteklerin bitmesini bekle" :
+            "Hikâye karakterinin ve oyuncu modülünün hazır olmasını bekle");
+        return;
+    }
+    const bool show_choice=spec.count && !spec.toggle;
+    set_status(VICTORY_MENU_INFO,"%s için istek gönderildi%s%s", spec.label, show_choice ? " - " : "", show_choice ? spec.choices[option] : "");
 }
 void VICTORY_MOD_CALL extra_adjust(void* u,int dir,int,int) {
     auto& state=*static_cast<ExtraRow*>(u);
@@ -1588,10 +1603,11 @@ int VICTORY_MOD_CALL extra_visible(void* u) {
     return extras::features[static_cast<ExtraRow*>(u)->id].page==current_page;
 }
 void update_extra_result() {
-    int result=extra_control(2);
-    if(!result) return;
-    const int action=pending_extra;
-    pending_extra=-1;
+    const bool tagged=extra_control(extras::tagged_results,0,1)==1;
+    const int reply=extra_control(tagged ? extras::tagged_results : 2);
+    if(!reply) return;
+    const int action=tagged ? reply/256-1 : std::exchange(pending_extra,-1);
+    const int result=tagged ? reply%256-128 : reply;
     if (result==extras::Nearest+1) {
         set_status(VICTORY_MENU_GOOD,"Sürücü koltuğuna bindin");
         return;
@@ -1607,6 +1623,14 @@ void update_extra_result() {
     }
     if (result==extras::RemoveTracker+1) {
         set_status(VICTORY_MENU_GOOD,"Takip cihazı kaldırıldı");
+        return;
+    }
+    if(result==extras::CarJump+1) {
+        set_status(VICTORY_MENU_GOOD,"Aracın yukarı hızı arttı");
+        return;
+    }
+    if(action==extras::CarJump && result==extras::jump_speed_limit) {
+        set_status(VICTORY_MENU_INFO,"Araç zıplama hızı sınırında");
         return;
     }
     if(result>0 && result<=extras::Count){set_status(VICTORY_MENU_INFO,"%s: komut işlendi",extras::features[result-1].label);return;}
@@ -1625,7 +1649,9 @@ void update_extra_result() {
         result==-15?"Kameranın önünde doğrudan görünen araç bulunamadı":
         result==-16?"Araç hedefi artık geçerli değil. Tekrar seç veya hedefi bırak":
         result==-14?"Sürücü koltuğu artık boş değil":result==-1?"Karakter hazır değil":"Bu işlem şu anda kullanılamıyor";
-    set_status(VICTORY_MENU_BAD,"%s",why);
+    if (tagged && action>=0 && action<extras::Count)
+        set_status(VICTORY_MENU_BAD,"%s: %s",extras::features[action].label,why);
+    else set_status(VICTORY_MENU_BAD,"%s",why);
 }
 
 void VICTORY_MOD_CALL on_load(const victory_mod_host_api* host) {
