@@ -116,6 +116,8 @@
 {0xF2AE22B4FF884488ULL, "bogan", "Bravado Bogan", 5},
 {0x109C27150483CB0FULL, "dorado", "Bravado Dorado", 7},
 {0x1E4C5B339626C217ULL, "gauntlet4", "Bravado Gauntlet Hellfire", 3},
+// ScriptHook VI NativeDB: VEHICLEPRESET_GAUNTLET4_CMP_FINALCHAPTER_CARWASH_PRESET1.
+{0x1E4C5B339626C217ULL, "gauntlet4_cmp_finalchapter_carwash_preset1", "Bravado Devil's Rope Gauntlet", 3, 0x9BA7D70Cu},
 {0x879E06ECBD2569E2ULL, "gresleyxt", "Bravado Gresley XT", 7},
 {0xAFB9906D03F76A66ULL, "minivan", "Bravado Sojourn", 10},
 {0x1064EA864C37F874ULL, "swamp", "Bravado Swamp Blaster", 9},

@@ -9,6 +9,7 @@ struct Preset {
     const char* internal_name;
     const char* display_name;
     uint8_t category;
+    uint32_t appearance_preset{};
 };
 
 constexpr Preset kStaticCatalog[] = {
@@ -71,6 +72,9 @@ constexpr uint64_t kSetVehicleOnGround = 0xFE1F80AD8D9CCCDAull;
 constexpr uint64_t kRemoveVehicleMod = 0xBAF45734DD937C4Eull;
 constexpr uint64_t kGetVehicleEstimatedMaxSpeed = 0x6EAD60F401AD0CBBull;
 constexpr uint64_t kGetVehicleBodyHealth = 0x81CC3E91BDEEC47Aull;
+// Kerosene's Scarlett 1.0.2.1 vehicle preset tests document this native pair.
+constexpr uint64_t kApplyVehiclePreset = 0x6641A3E95C5A9BCFull;
+constexpr uint64_t kGetVehicleModItems = 0xA94B764BC661FD57ull;
 
 enum StatusCode : int {
     StatusPending = 0,
@@ -83,6 +87,8 @@ enum StatusCode : int {
     StatusLoadTimeout = -4,
     StatusRejected = -5,
     StatusPoolTimeout = -6,
+    StatusPresetUnavailable = -8,
+    StatusPresetUnconfirmed = -9,
 };
 
 struct alignas(16) Request {
@@ -125,6 +131,7 @@ struct QueuedRequest {
     bool clone_current{false};
     bool enter_vehicle{true};
     uint64_t model{0};
+    uint32_t appearance_preset{};
 };
 
 struct WorkState {
@@ -141,6 +148,9 @@ struct WorkState {
     bool ground_applied{false};
     Ped ped{};
     uint64_t model{0};
+    uint32_t appearance_preset{};
+    ULONGLONG preset_started_at{};
+    std::vector<uint32_t> original_mod_items;
     Vector3 target{};
     float heading{0.0f};
     uint32_t request_id{0};
@@ -297,7 +307,8 @@ int count_for_category(int category) {
 }
 
 bool info_for(int category, int index, uint64_t* out_model, char* out_display, int display_cap,
-              char* out_internal, int internal_cap) {
+              char* out_internal, int internal_cap, uint32_t* out_preset = nullptr) {
+    if (out_preset) *out_preset = 0;
     if (category == -1) {
         if (index < 0 || index >= kCategoryCount) return false;
         copy_text_clipped(kCategoryNames[index], out_display, display_cap);
@@ -319,6 +330,7 @@ bool info_for(int category, int index, uint64_t* out_model, char* out_display, i
         if (adj < static_count) {
             const auto& item = kStaticCatalog[adj];
             if (out_model) *out_model = item.model;
+            if (out_preset) *out_preset = item.appearance_preset;
             copy_text_clipped(item.display_name, out_display, display_cap);
             copy_text_clipped(item.internal_name, out_internal, internal_cap);
             return true;
@@ -340,6 +352,7 @@ bool info_for(int category, int index, uint64_t* out_model, char* out_display, i
         if (item.category != target_cat) continue;
         if (cur == index) {
             if (out_model) *out_model = item.model;
+            if (out_preset) *out_preset = item.appearance_preset;
             copy_text_clipped(item.display_name, out_display, display_cap);
             copy_text_clipped(item.internal_name, out_internal, internal_cap);
             return true;
@@ -628,6 +641,19 @@ void sample_live_stats(Ped ped, Entity preferred_vehicle) {
     }
 }
 
+std::vector<uint32_t> fitted_mod_items(Entity vehicle) {
+    alignas(16) uintptr_t out[8]{};
+    vh::invoke<void>(kGetVehicleModItems, vehicle, reinterpret_cast<Any>(out));
+    // The managed array has a 64-bit count at +0x10 and 32-bit entries at +0x28.
+    uint64_t count = 0;
+    if (!out[0] || !vehicle_access::read(out[0] + 0x10, count) || count == 0 || count > 1024) return {};
+    std::vector<uint32_t> items(static_cast<size_t>(count));
+    if (!vehicle_access::copy(out[0] + 0x28, items.data(), items.size() * sizeof(uint32_t))) return {};
+    items.erase(std::remove(items.begin(), items.end(), 0u), items.end());
+    std::sort(items.begin(), items.end());
+    return items;
+}
+
 void tick(Ped ped, Entity preferred_vehicle = Entity{}) {
     runtime_catalog_tick(ped);
     sample_live_stats(ped, preferred_vehicle);
@@ -648,6 +674,10 @@ void tick(Ped ped, Entity preferred_vehicle = Entity{}) {
         }
         if (!available()) {
             g_terminal_status.store(StatusRejected, std::memory_order_release);
+            return;
+        }
+        if (req.appearance_preset && (!nativeExists(kApplyVehiclePreset) || !nativeExists(kGetVehicleModItems))) {
+            g_terminal_status.store(StatusPresetUnavailable, std::memory_order_release);
             return;
         }
         uint64_t model = req.model;
@@ -675,6 +705,7 @@ void tick(Ped ped, Entity preferred_vehicle = Entity{}) {
         g_work.enter_vehicle = req.enter_vehicle;
         g_work.ped = ped;
         g_work.model = model;
+        g_work.appearance_preset = req.appearance_preset;
         g_work.target = target;
         g_work.heading = heading;
         g_work.started_at = GetTickCount64();
@@ -730,15 +761,39 @@ void tick(Ped ped, Entity preferred_vehicle = Entity{}) {
     }
 
     if (!g_work.postprocess_started) {
-        Entity spawned{};
-        const int match = find_spawned_vehicle(spawned);
-        if (match < 0) {
-            finish_work(StatusPoolTimeout);
-            return;
+        if (!g_work.result_vehicle.valid()) {
+            const int match = find_spawned_vehicle(g_work.result_vehicle);
+            if (match < 0) {
+                finish_work(StatusPoolTimeout);
+                return;
+            }
+            if (match == 0) return;
+            g_work.preset_started_at = now;
         }
-        if (match == 0) return;
+        const Entity spawned = g_work.result_vehicle;
+        if (g_work.appearance_preset) {
+            if (!vh::invoke<BOOL>(kDoesEntityExist, spawned)) {
+                finish_work(StatusPresetUnconfirmed);
+                return;
+            }
+            auto items = fitted_mod_items(spawned);
+            if (g_work.original_mod_items.empty()) {
+                if (items.empty()) {
+                    if (now - g_work.preset_started_at >= 500) finish_work(StatusPresetUnconfirmed);
+                    return;
+                }
+                g_work.original_mod_items = std::move(items);
+                g_work.preset_started_at = now;
+                vh::invoke<void>(kApplyVehiclePreset, spawned, g_work.appearance_preset);
+                return;
+            }
+            // A parts change is observable, but the native does not report the applied preset ID.
+            if (items.empty() || items == g_work.original_mod_items) {
+                if (now - g_work.preset_started_at >= 2000) finish_work(StatusPresetUnconfirmed);
+                return;
+            }
+        }
 
-        g_work.result_vehicle = spawned;
         g_work.postprocess_started = true;
         g_work.post_started_at = now;
 
@@ -826,8 +881,9 @@ int enqueue(int category, int index, bool enter_vehicle) {
     if (!available()) return 0;
     if (g_busy.load(std::memory_order_acquire)) return -1;
     uint64_t model = 0;
+    uint32_t appearance_preset = 0;
     char unused[4]{};
-    if (!info_for(category, index, &model, unused, sizeof(unused), unused, sizeof(unused))) {
+    if (!info_for(category, index, &model, unused, sizeof(unused), unused, sizeof(unused), &appearance_preset)) {
         return 0;
     }
     const bool is_clone = (category == 0 && index == 0);
@@ -838,6 +894,7 @@ int enqueue(int category, int index, bool enter_vehicle) {
     g_queued.clone_current = is_clone;
     g_queued.enter_vehicle = enter_vehicle;
     g_queued.model = model;
+    g_queued.appearance_preset = appearance_preset;
     return 1;
 }
 

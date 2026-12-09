@@ -1222,6 +1222,12 @@ void update_spawn() {
         case -7:
             set_status(VICTORY_MENU_INFO, "Araç oluşturuldu ancak sürücü koltuğuna geçiş doğrulanamadı");
             break;
+        case -8:
+            set_status(VICTORY_MENU_BAD, "Bu oturumda özel araç görünümü uygulanamıyor");
+            break;
+        case -9:
+            set_status(VICTORY_MENU_BAD, "Hellfire oluşturuldu ancak Devil's Rope görünümü doğrulanamadı");
+            break;
         default:
             set_status(VICTORY_MENU_BAD, "Araç çağrılamadı. Tekrar dene veya başka model seç (gta6-mod-sdk.log)");
             break;
